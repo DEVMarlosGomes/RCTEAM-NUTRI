@@ -4,15 +4,16 @@ import { api, formatApiError } from "@/lib/evo-api";
 import { Link } from "react-router-dom";
 import { CalendarDays, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
+import AulasPresenciais from "@/components/evonut/AulasPresenciais";
 
-const emptyForm = { paciente_id: "", date: "", time: "09:00", tipo: "Consulta inicial", status: "AGENDADA", observacoes: "" };
+const emptyForm = { paciente_id: "", date: "", time: "09:00", tipo: "Consulta inicial", status: "AGENDADA", observacoes: "", modalidade: "online" };
 const consultationStatuses = ["AGENDADA", "CONFIRMADA", "REALIZADA", "CANCELADA", "FALTOU"];
 
 function AgendaModal({ consultation, patients, onClose, onSaved }) {
   const [form, setForm] = useState(() => {
     if (!consultation) return emptyForm;
     const [date, rawTime = "09:00"] = (consultation.data_hora || "").split("T");
-    return { paciente_id: consultation.paciente_id, date, time: rawTime.slice(0, 5), tipo: consultation.tipo || "", status: consultation.status || "AGENDADA", observacoes: consultation.observacoes || "" };
+    return { paciente_id: consultation.paciente_id, date, time: rawTime.slice(0, 5), tipo: consultation.tipo || "", status: consultation.status || "AGENDADA", observacoes: consultation.observacoes || "", modalidade: consultation.modalidade || "online" };
   });
   const [saving, setSaving] = useState(false);
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }));
@@ -34,6 +35,7 @@ function AgendaModal({ consultation, patients, onClose, onSaved }) {
         <label><span className="evo-label">Data *</span><input required type="date" className="evo-input" value={form.date} onChange={(e) => set("date", e.target.value)} /></label>
         <label><span className="evo-label">Horário *</span><input required type="time" className="evo-input" value={form.time} onChange={(e) => set("time", e.target.value)} /></label>
         <label><span className="evo-label">Tipo</span><input className="evo-input" value={form.tipo} onChange={(e) => set("tipo", e.target.value)} /></label>
+        <label><span className="evo-label">Modalidade</span><select className="evo-input" value={form.modalidade} onChange={(e) => set("modalidade", e.target.value)}><option value="online">Online</option><option value="presencial">Presencial (30 min de deslocamento)</option></select></label>
         <label><span className="evo-label">Status</span><select className="evo-input" value={form.status} onChange={(e) => set("status", e.target.value)}>{consultationStatuses.map((status) => <option key={status}>{status}</option>)}</select></label>
         <label className="md:col-span-2"><span className="evo-label">Observações</span><textarea rows={3} className="evo-input" value={form.observacoes} onChange={(e) => set("observacoes", e.target.value)} /></label>
       </div>
@@ -63,6 +65,7 @@ export default function Agenda() {
     {modal && <AgendaModal consultation={modal === "new" ? null : modal} patients={patients} onClose={() => setModal(null)} onSaved={() => { setModal(null); load(); }} />}
     <div className="flex items-center justify-between mb-6"><div><div className="rc-eyebrow">Calendário</div><h1 className="evo-h2 mt-1">Agenda</h1></div><button className="evo-btn-primary" onClick={() => setModal("new")}><Plus className="w-4 h-4" /> Nova consulta</button></div>
     <div className="space-y-4">
+      <AulasPresenciais />
       {Object.keys(groups).length === 0 && <div className="evo-card p-12 text-center text-gray-500"><Sparkles className="w-6 h-6 mx-auto mb-3 text-gray-600" />Nenhuma consulta cadastrada.</div>}
       {Object.entries(groups).map(([date, list]) => <div key={date} className="evo-card p-5"><div className="flex items-center gap-2 mb-3"><CalendarDays className="w-4 h-4 text-evo-purple" /><span className="font-semibold">{new Date(`${date}T12:00:00`).toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long" })}</span></div><div className="space-y-2">
         {list.map((item) => (
@@ -70,7 +73,7 @@ export default function Agenda() {
             <div className="rc-num text-[17px] text-white tabular">{item.data_hora?.split("T")[1]?.slice(0, 5)}</div>
             <div className="min-w-0">
               <Link to={`/pacientes/${item.paciente_id}`} className="block truncate font-semibold text-white hover:text-rc-blueLight">{item.paciente_nome}</Link>
-              <div className="truncate text-xs text-gray-400">{item.tipo}{item.observacoes ? ` · ${item.observacoes}` : ""}</div>
+              <div className="truncate text-xs text-gray-400">{item.tipo}{item.modalidade === "presencial" ? " · presencial" : ""}{item.observacoes ? ` · ${item.observacoes}` : ""}</div>
             </div>
             <div className="flex items-center gap-0.5">
               <button onClick={() => setModal(item)} className="evo-btn-ghost p-2" title="Editar" aria-label={`Editar consulta de ${item.paciente_nome}`}><Pencil className="w-4 h-4" /></button>

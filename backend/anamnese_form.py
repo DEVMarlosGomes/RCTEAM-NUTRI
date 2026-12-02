@@ -144,7 +144,7 @@ BLOCOS = [
     {
         "key": "fotos", "titulo": "Fotos de avaliação", "transicao": "Por último, as fotos (seguindo o protocolo).",
         "perguntas": [
-            {"id": "fotos_avaliacao", "n": 38, "titulo": "Envie as 3 fotos de avaliação: frente, lado e costas.", "tipo": "fotos",
+            {"id": "fotos_avaliacao", "n": 38, "titulo": "Envie as 4 fotos de avaliação: frente, costas, lado direito e lado esquerdo.", "tipo": "fotos",
              "desc": "Fundo neutro, boa luz, roupa de banho ou top e short. Se não puder agora, pode enviar depois pelo atendimento."},
         ],
     },
@@ -167,7 +167,7 @@ RETORNO_BLOCOS = [
              "opcoes": ["Bem", "Mais ou menos", "Ruim"]},
             {"id": "ret_mudancas", "n": 8, "titulo": "Mudou algo na saúde, medicação, suplementos ou rotina?", "tipo": "longo"},
             {"id": "ret_gostaria", "n": 9, "titulo": "O que você gostaria de mudar ou trocar no plano?", "tipo": "longo"},
-            {"id": "ret_fotos", "n": 10, "titulo": "Envie as fotos de hoje: frente, lado e costas.", "tipo": "fotos"},
+            {"id": "ret_fotos", "n": 10, "titulo": "Envie as fotos de hoje: frente, costas, lado direito e lado esquerdo.", "tipo": "fotos"},
         ],
     },
 ]

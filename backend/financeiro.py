@@ -203,7 +203,11 @@ def build_financeiro_router(db, require_nutritionist) -> APIRouter:
             if not novo_venc:
                 # Pagou antes de vencer: mantém o ciclo. Pagou atrasado: o novo ciclo começa no pagamento.
                 base = venc_atual if venc_atual and venc_atual >= data_pg else data_pg
-                novo_venc = somar_meses(base, payload.meses or int(assinatura.get("duracao_meses") or 1))
+                if not payload.meses and assinatura.get("duracao_dias"):
+                    # serviço do CRM: Nutrição/Treino 60 dias, Gold 90 dias
+                    novo_venc = base + timedelta(days=int(assinatura["duracao_dias"]))
+                else:
+                    novo_venc = somar_meses(base, payload.meses or int(assinatura.get("duracao_meses") or 1))
         now = datetime.now(timezone.utc).isoformat()
         doc = {
             "id": str(uuid.uuid4()),

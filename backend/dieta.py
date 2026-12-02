@@ -732,7 +732,8 @@ table {{ width: 100%; border-collapse: collapse; }}
         `modelo=classico` mantém o layout antigo (configurações de impressão da dieta)."""
         if modelo != "classico":
             paciente, plano, _ = await _carregar(pid, pmid, user)
-            html_str = pdf_plano.html_plano(paciente, plano, {"ou": ou, "macros": macros, "orientacoes": orientacoes, "total": total},
+            versao = (await db.plano_ajustes.find_one({"paciente_id": pid}, {"_id": 0, "versao": 1}, sort=[("versao", -1)]) or {}).get("versao")
+            html_str = pdf_plano.html_plano(paciente, plano, {"ou": ou, "macros": macros, "orientacoes": orientacoes, "total": total, "versao": versao},
                                             hoje=datetime.now(h.TZ_BR))
             return _pdf(html_str, f"plano_{(paciente.get('nome') or 'paciente').replace(' ', '_')}.pdf")
         paciente, plano, nutri = await _carregar(pid, pmid, user)
@@ -817,8 +818,8 @@ table {{ width: 100%; border-collapse: collapse; }}
         envio = paciente.get("plano_app") or {}
         doc = None
         sit = ciclos_mod.situacao(paciente.get("ciclo_carbo"), datetime.now(h.TZ_BR).date())
-        if sit:  # ciclo de carbo: a dieta do tipo de hoje (alto/médio/baixo ou fase)
-            doc = await db.planos_manuais.find_one({"paciente_id": pid, "ciclo_tipo": sit["chave"]}, {"_id": 0}, sort=[("atualizado_em", -1)])
+        for chave in ciclos_mod.chaves_do_dia(sit):  # ciclo de carbo: a dieta do tipo de hoje (alto/médio/baixo, semanas finais ou fase)
+            doc = doc or await db.planos_manuais.find_one({"paciente_id": pid, "ciclo_tipo": chave}, {"_id": 0}, sort=[("atualizado_em", -1)])
         if not doc and envio.get("plano_id"):
             doc = await db.planos_manuais.find_one({"id": envio["plano_id"], "paciente_id": pid}, {"_id": 0})
         if not doc:
@@ -826,7 +827,8 @@ table {{ width: 100%; border-collapse: collapse; }}
         if not doc:
             raise HTTPException(404, "Seu plano ainda não foi liberado")
         plano = await h.enrich_plano(doc)
-        html_str = pdf_plano.html_plano(paciente, plano, envio.get("opcoes") or {}, hoje=datetime.now(h.TZ_BR))
+        versao = (await db.plano_ajustes.find_one({"paciente_id": pid, "publicado": True}, {"_id": 0, "versao": 1}, sort=[("versao", -1)]) or {}).get("versao")
+        html_str = pdf_plano.html_plano(paciente, plano, {**(envio.get("opcoes") or {}), "versao": versao}, hoje=datetime.now(h.TZ_BR))
         return _pdf(html_str, "meu_plano_alimentar.pdf")
 
     router.pdf_plano_do_aluno = pdf_plano_do_aluno

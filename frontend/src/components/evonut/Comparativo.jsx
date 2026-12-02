@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Download, Loader2, Minus, Send } from "lucide-react";
 import { CartesianGrid, Line, LineChart, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { linhaDoTempo } from "@/lib/ciclos";
+import { POSES_FOTO, porPose } from "@/lib/fotos";
 import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 
@@ -82,7 +83,7 @@ export default function Comparativo({ d }) {
   };
   const modelos = new Set([a, b].map((r) => r.modelo_avaliacao || "rc"));
   const rotModelo = (e) => (e.modelo_avaliacao === "donatto" ? "Donatto" : "RC");
-  const fotosDe = (e) => Object.fromEntries(fotos.filter((f) => f.avaliacao_id === e.id).map((f) => [f.pose, f.data_url]));
+  const fotosDe = (e) => porPose(fotos.filter((f) => f.avaliacao_id === e.id), (f) => f.data_url);
   const fa = fotosDe(a); const fb = fotosDe(b);
 
   // exames principais: coleta mais próxima de cada avaliação
@@ -238,7 +239,7 @@ export default function Comparativo({ d }) {
         <section className="rc-card p-5" data-testid="fotos-comparativo">
           <h4 className="mb-3 text-[13px] font-semibold text-white">Fotos lado a lado</h4>
           <div className="grid gap-4 sm:grid-cols-3">
-            {[["frente", "Frente"], ["lado", "Lado"], ["costas", "Costas"]].map(([pose, rot]) => (
+            {POSES_FOTO.map(([pose, rot]) => (
               <div key={pose}>
                 <div className="mb-1.5 text-[11px] uppercase tracking-[0.12em] text-gray-500">{rot}</div>
                 <div className="grid grid-cols-2 gap-2">

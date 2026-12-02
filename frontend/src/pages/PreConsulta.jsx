@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 import Brand from "@/components/evonut/Brand";
 import { POSES, REGRAS } from "@/components/evonut/ProtocoloFotos";
+import { POSES_FOTO, poseNormal } from "@/lib/fotos";
 import SeletorObjetivos, { OBJETIVOS } from "@/components/evonut/SeletorObjetivos";
 import { carregarEstrutura, idadeAnos, opcoesVisiveis, perguntasVisiveis, vazio } from "@/lib/anamnese";
 
@@ -399,7 +400,7 @@ function EntradaRotina({ valor, onChange }) {
   );
 }
 
-/** 3 fotos de avaliação (frente, lado, costas), reduzidas antes de enviar. */
+/** 4 fotos de avaliação (frente, costas, lado direito, lado esquerdo), reduzidas antes de enviar. */
 function EntradaFotos({ valor, token, tipoForm, onChange }) {
   const enviadas = Array.isArray(valor) ? valor : [];
   const [enviando, setEnviando] = useState("");
@@ -415,9 +416,9 @@ function EntradaFotos({ valor, token, tipoForm, onChange }) {
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Não foi possível enviar a foto."); } finally { setEnviando(""); }
   };
   return (
-    <div className="grid grid-cols-3 gap-3" data-testid="fotos-formulario">
-      {[["frente", "Frente"], ["lado", "Lado"], ["costas", "Costas"]].map(([pose, rotulo]) => {
-        const ok = enviadas.some((f) => f.pose === pose);
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="fotos-formulario">
+      {POSES_FOTO.map(([pose, rotulo]) => {
+        const ok = enviadas.some((f) => poseNormal(f.pose) === pose);
         return (
           <label key={pose} className={`relative flex aspect-[3/4] cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border-2 ${ok ? "border-rc-blue" : "border-dashed border-white/[0.14] hover:border-rc-blue/50"} bg-white/[0.02] text-gray-300`}>
             <input type="file" accept="image/*" className="absolute inset-0 opacity-0 cursor-pointer" aria-label={`Foto de ${rotulo.toLowerCase()}`} onChange={(e) => { enviar(pose, e.target.files?.[0]); e.target.value = ""; }} />

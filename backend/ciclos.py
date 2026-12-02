@@ -32,6 +32,8 @@ def rotulo_tipo(ciclo: dict, chave: Optional[str]) -> Optional[str]:
         return None
     if chave in ROTULO_NIVEL:
         return ROTULO_NIVEL[chave]
+    if chave.endswith("_final") and chave[:-6] in ROTULO_NIVEL:
+        return f"{ROTULO_NIVEL[chave[:-6]]} · semanas finais"
     if chave.startswith("fase") and ciclo and ciclo.get("tipo") == "haluch":
         i = int(chave[4:]) - 1
         fases = ciclo.get("fases") or []
@@ -71,17 +73,29 @@ def situacao(ciclo: Optional[dict], hoje: date) -> Optional[dict]:
             acc += sem
         return {"chave": f"fase{len(fases)}", "rotulo": rotulo_tipo(ciclo, f"fase{len(fases)}"), "texto": "Ciclo terminado", "proxima_troca": None, "terminou": True}
     if ciclo.get("tipo") == "nivel":
+        # cid1: semanas iniciais (manter) → semanas finais (reduzir) na data marcada
+        tf = ciclo.get("troca_final") or {}
+        data_final = _d(tf.get("data")) if tf.get("ativo") else None
+        final = bool(data_final and hoje >= data_final)
+        suf, etapa = ("_final", " · semanas finais") if final else ("", "")
+        troca_final = data_final if data_final and not final else None
         if ciclo.get("unidade") == "semana":
             seq = ciclo.get("sequencia") or ["alto", "medio", "baixo"]
             inicio = _d(ciclo.get("inicio")) or hoje
             s = max(0, (hoje - inicio).days // 7)
-            chave = seq[s % len(seq)]
+            nivel = seq[s % len(seq)]
             prox = seq[(s + 1) % len(seq)]
-            return {"chave": chave, "rotulo": ROTULO_NIVEL.get(chave), "texto": f"{ROTULO_NIVEL.get(chave)} · semana {s + 1}",
-                    "proxima_troca": inicio + timedelta(days=(s + 1) * 7) if prox != chave else None, "proximo_rotulo": ROTULO_NIVEL.get(prox)}
+            prox_data = inicio + timedelta(days=(s + 1) * 7) if prox != nivel else None
+            out = {"chave": nivel + suf, "nivel": nivel, "etapa": "final" if final else "inicial", "rotulo": ROTULO_NIVEL.get(nivel) + etapa,
+                   "texto": f"{ROTULO_NIVEL.get(nivel)}{etapa} · semana {s + 1}", "proxima_troca": prox_data, "proximo_rotulo": ROTULO_NIVEL.get(prox)}
+            if troca_final and (not prox_data or troca_final <= prox_data):
+                out.update({"proxima_troca": troca_final, "proximo_rotulo": "Semanas finais (reduzir)"})
+            return out
         dia = DIAS[hoje.weekday()]
-        chave = (ciclo.get("semana") or {}).get(dia) or "medio"
-        return {"chave": chave, "rotulo": ROTULO_NIVEL.get(chave), "texto": f"Hoje ({NOME_DIA[dia]}): {ROTULO_NIVEL.get(chave)}", "proxima_troca": None}
+        nivel = (ciclo.get("semana") or {}).get(dia) or "medio"
+        return {"chave": nivel + suf, "nivel": nivel, "etapa": "final" if final else "inicial", "rotulo": ROTULO_NIVEL.get(nivel) + etapa,
+                "texto": f"Hoje ({NOME_DIA[dia]}): {ROTULO_NIVEL.get(nivel)}{etapa}", "proxima_troca": troca_final,
+                "proximo_rotulo": "Semanas finais (reduzir)" if troca_final else None}
     return None
 
 
@@ -89,4 +103,12 @@ def dias_do_tipo(ciclo: Optional[dict], chave: Optional[str]) -> list:
     """Dias da semana em que a dieta deste tipo é usada (cid1 por dia)."""
     if not ciclo or ciclo.get("tipo") != "nivel" or ciclo.get("unidade") == "semana" or not chave:
         return []
-    return [d for d in DIAS if (ciclo.get("semana") or {}).get(d) == chave]
+    base = chave[:-6] if chave.endswith("_final") else chave
+    return [d for d in DIAS if (ciclo.get("semana") or {}).get(d) == base]
+
+
+def chaves_do_dia(sit: Optional[dict]) -> list:
+    """Tipos de dieta a procurar, em ordem: o do dia e, nas semanas finais, o do nível como reserva."""
+    if not sit:
+        return []
+    return [c for c in (sit.get("chave"), sit.get("nivel")) if c]

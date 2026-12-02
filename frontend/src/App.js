@@ -31,6 +31,7 @@ import CadastroMedidas from "@/pages/CadastroMedidas";
 import RotulosNutricionais from "@/pages/RotulosNutricionais";
 import OrientacoesNutricionais from "@/pages/OrientacoesNutricionais";
 import Pagamentos from "@/pages/Pagamentos";
+import Clientes from "@/pages/Clientes";
 import ConfiguracoesDieta from "@/pages/ConfiguracoesDieta";
 
 function Loader() {
@@ -84,6 +85,7 @@ function App() {
             <Route path="/pacientes/:id" element={<Protected role="nutritionist"><PacienteDetalhe /></Protected>} />
             <Route path="/agenda" element={<Protected role="nutritionist"><Agenda /></Protected>} />
             <Route path="/pagamentos" element={<Protected role="nutritionist"><Pagamentos /></Protected>} />
+            <Route path="/clientes" element={<Protected role="nutritionist"><Clientes /></Protected>} />
             <Route path="/agentes" element={<Protected role="nutritionist"><Agentes /></Protected>} />
             <Route path="/consultorio" element={<Protected role="nutritionist"><Consultorio /></Protected>} />
             <Route path="/cadastro-alimentos" element={<Protected role="nutritionist"><CadastroAlimentos /></Protected>} />

@@ -13,6 +13,7 @@ import { CORES, COR_NOME_PROTOCOLO, LEGENDA, corDobra } from "./dobrasCores";
 import { PROTOCOLOS_DOBRAS, avisoIdade, dobrasDoProtocolo, perimetrosDoProtocolo } from "./protocolosDobras";
 import SeletorAvaliacoes, { numerarAvaliacoes, useAvaliacoesExibidas } from "./SeletorAvaliacoes";
 import NovaAvaliacao, { corDelta } from "./NovaAvaliacao";
+import PublicarAvaliacao from "./PublicarAvaliacao";
 import ModeloAvaliacao, { useModeloAvaliacao } from "./ModeloAvaliacao";
 import useDietaConfig from "./dieta/useDietaConfig";
 
@@ -542,6 +543,7 @@ function MiniGrafico({ rotulo, valores, unidade, chave, objetivo }) {
 }
 
 export default function Antropometria({ d, reload }) {
+  const [publicar, setPublicar] = useState(null); // ava1: "Publicar para o aluno"
   const patient = d.patient;
   const { config } = useDietaConfig();
   const modelo = useModeloAvaliacao(patient);
@@ -750,10 +752,11 @@ export default function Antropometria({ d, reload }) {
           evaluations={resultEvaluations} seletor={<SeletorAvaliacoes estado={exibidas} />} rows={GESTATIONAL_ROWS} />
       )}
 
+      {publicar && <PublicarAvaliacao pid={patient.id} avaliacao={publicar.avaliacao} numero={publicar.numero} onFechar={() => setPublicar(null)} onFeito={() => reload?.()} />}
       <SectionCard title="Histórico de avaliações" description={`${evaluations.length} avaliação(ões) cadastrada(s).`}>
         {orderedEvaluations.length ? (
           <div className="overflow-x-auto rounded-lg border border-white/[0.08]">
-            <table className="min-w-[760px] w-full text-xs">
+            <table className="min-w-[880px] w-full text-xs">
               <thead className="bg-white/[0.05] text-[11px] uppercase text-gray-400">
                 <tr>
                   <th className="px-3 py-3 text-left">Avaliação</th>
@@ -762,6 +765,7 @@ export default function Antropometria({ d, reload }) {
                   <th className="px-3 py-3 text-left">Peso</th>
                   <th className="px-3 py-3 text-left">% Gordura</th>
                   <th className="px-3 py-3 text-left">Fotos</th>
+                  <th className="px-3 py-3 text-left">Aluno</th>
                   <th className="px-3 py-3 text-right">Ações</th>
                 </tr>
               </thead>
@@ -774,6 +778,11 @@ export default function Antropometria({ d, reload }) {
                     <td className="px-3 py-2.5 text-gray-300">{valueOrBlank(evaluation.peso, "kg")}</td>
                     <td className="px-3 py-2.5 text-gray-300">{valueOrBlank(evaluation.composicao?.pct_gordura, "%")}</td>
                     <td className="px-3 py-2.5 text-gray-300">{fotos.filter((f) => f.avaliacao_id === evaluation.id).length || "—"}</td>
+                    <td className="px-3 py-2.5">
+                      {evaluation.publicada
+                        ? <button type="button" onClick={() => setPublicar({ avaliacao: evaluation, numero: index + 1 })} className="text-[12px] text-[#3DDC84] hover:underline">✓ publicada</button>
+                        : <button type="button" onClick={() => setPublicar({ avaliacao: evaluation, numero: index + 1 })} className="rc-btn-lista h-8 px-2.5 text-[12px]" data-testid={`publicar-${evaluation.id}`}>Publicar para o aluno</button>}
+                    </td>
                     <td className="px-3 py-2.5">
                       <div className="flex justify-end gap-1">
                         <button type="button" aria-label="Editar avaliação" onClick={() => editEvaluation(evaluation)} className="evo-btn-ghost p-2"><Pencil className="h-3.5 w-3.5" /></button>

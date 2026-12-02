@@ -35,7 +35,30 @@ export function cicloNivelPadrao(padrao = "hipo_inicial") {
   const p = PADROES_NIVEL[padrao];
   return { tipo: "nivel", unidade: "dia", padrao, gordura_modo: p.gordura_modo, niveis: JSON.parse(JSON.stringify(p.niveis)),
     semana: { seg: "alto", ter: "medio", qua: "alto", qui: "medio", sex: "alto", sab: "baixo", dom: "baixo" },
-    sequencia: ["alto", "medio", "baixo"], inicio: hojeISO() };
+    sequencia: ["alto", "medio", "baixo"], inicio: hojeISO(), troca_final: trocaFinalPadrao(hojeISO()) };
+}
+
+/** cid1: "semanas iniciais" (manter) → "semanas finais" (reduzir) trocando sozinho na data. */
+export function trocaFinalPadrao(inicio) {
+  const f = PADROES_NIVEL.hipo_final;
+  return { ativo: false, data: somarDias(inicio || hojeISO(), 35), gordura_modo: f.gordura_modo, niveis: JSON.parse(JSON.stringify(f.niveis)) };
+}
+/** Etapa do ciclo por nível na data: "inicial" ou "final" (com a troca ligada e a data alcançada). */
+export function etapaNivel(ciclo, hoje = hojeISO()) {
+  const t = ciclo?.troca_final;
+  if (!t?.ativo || !t.data) return { final: false, troca: null };
+  return { final: String(hoje) >= String(t.data).slice(0, 10), troca: String(t.data).slice(0, 10) };
+}
+/** Níveis e modo de gordura que valem na etapa. */
+export function configDaEtapa(ciclo, final) {
+  return final && ciclo?.troca_final ? { niveis: ciclo.troca_final.niveis, gordura_modo: ciclo.troca_final.gordura_modo || "fixa" } : { niveis: ciclo.niveis, gordura_modo: ciclo.gordura_modo };
+}
+/** Nome do tipo de dieta do ciclo: "Carbo alto", "Carbo alto · semanas finais", "Fase 2 · high carb". */
+export function rotuloChave(ciclo, chave) {
+  if (!chave) return "";
+  if (chave.startsWith("fase")) { const f = ciclo?.fases?.[Number(chave.slice(4)) - 1]; return f ? `${f.nome} · ${f.tipo === "low" ? "low" : "high"} carb` : chave; }
+  const [base, fim] = chave.split("_");
+  return `${ROTULO_NIVEL[base] || base}${fim === "final" ? " · semanas finais" : ""}`;
 }
 export function cicloHaluchPadrao() {
   return { tipo: "haluch", inicio: hojeISO(), trocar_pela_data: true, fase_manual: 0, fases: PADRAO_HALUCH.map((f) => ({ ...f, kcal: null })) };
@@ -104,23 +127,28 @@ export function situacaoDoCiclo(ciclo, hoje = hojeISO()) {
       proximaTroca: fimFase, proxima: fases[idx + 1] || null, chave: `fase${idx + 1}` };
   }
   if (ciclo.tipo === "nivel") {
+    const et = etapaNivel(ciclo, hoje);
+    const sufixo = et.final ? "_final" : "";
+    const trocaFinal = et.troca && !et.final ? et.troca : null;
     if (ciclo.unidade === "semana") {
       const seq = ciclo.sequencia?.length ? ciclo.sequencia : ["alto", "medio", "baixo"];
       const s = Math.max(0, semanasEntre(ciclo.inicio || hoje, hoje));
       const nivel = seq[s % seq.length];
-      return { nivel, chave: nivel, semana: s + 1, posicao: (s % seq.length) + 1, tamanho: seq.length,
-        proximaTroca: somarDias(ciclo.inicio || hoje, (s + 1) * 7), proximo: seq[(s + 1) % seq.length] };
+      const prox = somarDias(ciclo.inicio || hoje, (s + 1) * 7);
+      return { nivel, chave: nivel + sufixo, etapa: et.final ? "final" : "inicial", trocaFinal, semana: s + 1, posicao: (s % seq.length) + 1, tamanho: seq.length,
+        proximaTroca: trocaFinal && trocaFinal < prox ? trocaFinal : prox, proximo: seq[(s + 1) % seq.length] };
     }
     const dow = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"][dataDe(hoje).getDay()];
     const nivel = (ciclo.semana || {})[dow] || "medio";
-    return { nivel, chave: nivel, dia: dow };
+    return { nivel, chave: nivel + sufixo, etapa: et.final ? "final" : "inicial", trocaFinal, dia: dow, proximaTroca: trocaFinal };
   }
   return null;
 }
 
 /** Média de kcal da semana (cid1 por dia). */
-export function mediaSemana(ciclo, peso, metaKcal) {
-  const vals = DIAS.map(([k]) => macrosDoNivel(ciclo.niveis[(ciclo.semana || {})[k] || "medio"], peso, metaKcal, ciclo.gordura_modo)?.kcal).filter((v) => v != null);
+export function mediaSemana(ciclo, peso, metaKcal, final = false) {
+  const cfg = configDaEtapa(ciclo, final);
+  const vals = DIAS.map(([k]) => macrosDoNivel(cfg.niveis[(ciclo.semana || {})[k] || "medio"], peso, metaKcal, cfg.gordura_modo)?.kcal).filter((v) => v != null);
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 }
 

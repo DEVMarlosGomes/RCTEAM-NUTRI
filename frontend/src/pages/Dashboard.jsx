@@ -9,6 +9,9 @@ import NutriLayout from "@/components/evonut/NutriLayout";
 import { api, formatApiError } from "@/lib/evo-api";
 import { useAuth } from "@/contexts/AuthContext";
 import StatusBadge from "@/components/evonut/StatusBadge";
+import NumerosDoMes from "@/components/evonut/crm/NumerosDoMes";
+import FeedbacksDaSemana from "@/components/evonut/feedback/FeedbacksDaSemana";
+import DuvidasEncaminhadas from "@/components/evonut/feedback/DuvidasEncaminhadas";
 
 /**
  * Painel "o que fazer hoje" (ajuste pain1 do Rogério): saudação com resumo do dia e ações rápidas, linha do tempo
@@ -114,6 +117,9 @@ export default function Dashboard() {
             )}
           </section>
 
+          <FeedbacksDaSemana />
+          <DuvidasEncaminhadas />
+
           <section className="rc-card p-5" data-testid="painel-pendencias">
             <h2 className="rc-h3 mb-3">Pendências <span className="ml-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[12px] font-semibold tabular text-gray-200">{nPend}</span></h2>
             {!dados ? <div className="h-10 animate-pulse-soft rounded bg-white/[0.05]" /> : !nPend ? <p className="text-[14px] text-gray-400"><Check className="mr-2 inline h-4 w-4 text-[#3DDC84]" />Tudo em dia.</p> : (
@@ -171,6 +177,8 @@ export default function Dashboard() {
             )}
             {dados?.perdidos > 0 && <p className="mt-3 text-[12px] text-gray-500">{dados.perdidos} perdidos no histórico</p>}
           </section>
+
+          <NumerosDoMes />
 
           <section className="rc-card p-5" data-testid="painel-mes">
             <h2 className="rc-h3 mb-3">Este mês</h2>

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 import {
   DIAS, FAIXA_HALUCH, NIVEIS, PADROES_NIVEL, ROTULO_NIVEL, bastaParaMeta, cicloHaluchPadrao, cicloNivelPadrao,
-  macrosDaFase, macrosDoNivel, mediaSemana, situacaoDoCiclo,
+  macrosDaFase, macrosDoNivel, mediaSemana, situacaoDoCiclo, trocaFinalPadrao,
 } from "@/lib/ciclos";
 import { pesoAlvo } from "@/lib/gordura";
 
@@ -17,7 +17,7 @@ const f0 = (v) => (v == null || !Number.isFinite(v) ? "—" : Math.round(v).toLo
 const f1 = (v) => (v == null || !Number.isFinite(v) ? "—" : v.toLocaleString("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 }));
 const numero = (v) => (v === "" ? "" : Number(v));
 
-export default function CicloCarbo({ d, peso, meta, reload, onIrPrescricao }) {
+export default function CicloCarbo({ d, peso, meta, reload, onIrPrescricao, onAplicarFase }) {
   const p = d.patient;
   const [ciclo, setCiclo] = useState(() => p.ciclo_carbo || null);
   const [salvando, setSalvando] = useState(false);
@@ -39,7 +39,11 @@ export default function CicloCarbo({ d, peso, meta, reload, onIrPrescricao }) {
       const base = [...(planos || [])].filter((x) => !x.ciclo_tipo).sort((a, b) => String(b.atualizado_em || "").localeCompare(String(a.atualizado_em || "")))[0];
       const tipos = ciclo.tipo === "haluch"
         ? ciclo.fases.map((f, i) => { const m = macrosDaFase(f, meta, peso); return { chave: `fase${i + 1}`, titulo: `${f.nome} · ${f.tipo === "low" ? "low" : "high"} carb`, m: m && { kcal: m.kcal, pct_cho: f.cho, pct_ptn: f.ptn, pct_lip: f.lip } }; })
-        : NIVEIS.map(([k, rot]) => { const m = macrosDoNivel(ciclo.niveis[k], peso, meta, ciclo.gordura_modo); return { chave: k, titulo: rot, m: m && !m.erro && { kcal: m.kcal, pct_cho: m.pct.cho, pct_ptn: m.pct.ptn, pct_lip: m.pct.lip } }; });
+        : [
+          ...NIVEIS.map(([k, rot]) => { const m = macrosDoNivel(ciclo.niveis[k], peso, meta, ciclo.gordura_modo); return { chave: k, titulo: rot, m: m && !m.erro && { kcal: m.kcal, pct_cho: m.pct.cho, pct_ptn: m.pct.ptn, pct_lip: m.pct.lip } }; }),
+          // cid1: dietas das semanas finais (trocam sozinhas na data)
+          ...(ciclo.troca_final?.ativo ? NIVEIS.map(([k, rot]) => { const m = macrosDoNivel(ciclo.troca_final.niveis[k], peso, meta, ciclo.troca_final.gordura_modo || "fixa"); return { chave: `${k}_final`, titulo: `${rot} · semanas finais`, m: m && !m.erro && { kcal: m.kcal, pct_cho: m.pct.cho, pct_ptn: m.pct.ptn, pct_lip: m.pct.lip } }; }) : []),
+        ];
       let criadas = 0;
       for (const t of tipos) {
         if ((planos || []).some((x) => x.ciclo_tipo === t.chave) || !t.m) continue;
@@ -76,7 +80,7 @@ export default function CicloCarbo({ d, peso, meta, reload, onIrPrescricao }) {
       </div>
       {!meta && ciclo && <p className="mb-3 text-[13px] text-rc-amber">Defina as calorias da dieta no Gasto Energético: os ciclos dividem essa meta.</p>}
       {ciclo?.tipo === "nivel" && <EditorNivel ciclo={ciclo} set={set} peso={peso} meta={meta} sit={sit} />}
-      {ciclo?.tipo === "haluch" && <EditorHaluch ciclo={ciclo} set={set} peso={peso} meta={meta} sit={sit} p={p} avaliacoes={d.evaluations || []} />}
+      {ciclo?.tipo === "haluch" && <EditorHaluch ciclo={ciclo} set={set} peso={peso} meta={meta} sit={sit} p={p} avaliacoes={d.evaluations || []} onAplicarFase={onAplicarFase} />}
       {!ciclo && <p className="text-[13px] text-gray-400">Use um ciclo para alternar dias ou fases de carboidrato. Cada tipo vira uma dieta na Prescrição, e o app e o PDF do paciente mostram a do dia.</p>}
       {(ciclo || p.ciclo_carbo) && (
         <div className="mt-5 flex flex-wrap gap-2">
@@ -170,11 +174,52 @@ function EditorNivel({ ciclo, set, peso, meta, sit }) {
           {sit && <p className="mt-2 text-[12.5px] text-gray-300">Hoje · semana {sit.semana}: {ROTULO_NIVEL[sit.nivel]}{sit.proximaTroca && sit.proximo !== sit.nivel ? ` · troca para ${ROTULO_NIVEL[sit.proximo]} em ${sit.proximaTroca.split("-").reverse().join("/")}` : ""}</p>}
         </div>
       )}
+      <TrocaFinal ciclo={ciclo} set={set} peso={peso} meta={meta} sit={sit} />
     </div>
   );
 }
 
-function EditorHaluch({ ciclo, set, peso, meta, sit, p, avaliacoes }) {
+/** cid1: semanas iniciais (manter) → semanas finais (reduzir), trocando sozinho na data. */
+function TrocaFinal({ ciclo, set, peso, meta, sit }) {
+  const t = ciclo.troca_final || trocaFinalPadrao(ciclo.inicio);
+  const setT = (patch) => set({ troca_final: { ...t, ...patch } });
+  const setNv = (k, c, v) => setT({ niveis: { ...t.niveis, [k]: { ...t.niveis[k], [c]: numero(v) } } });
+  const dm = (iso) => String(iso || "").slice(0, 10).split("-").reverse().join("/");
+  return (
+    <div className="border-t border-white/[0.06] pt-4" data-testid="troca-final">
+      <label className="flex flex-wrap items-center gap-2 text-[13px] text-gray-200">
+        <input type="checkbox" checked={!!t.ativo} onChange={(e) => setT({ ativo: e.target.checked })} data-testid="troca-final-ativo" />
+        Depois, trocar para as <b>semanas finais (reduzir)</b> em
+        <input type="date" className="rc-input h-8 w-auto py-0.5" value={String(t.data || "").slice(0, 10)} onChange={(e) => setT({ data: e.target.value })} disabled={!t.ativo} data-testid="troca-final-data" />
+      </label>
+      {t.ativo && (
+        <>
+          <p className="mt-1 text-[12px] text-gray-500">
+            {sit?.etapa === "final" ? `Semanas finais desde ${dm(t.data)}: as dietas “· semanas finais” valem agora.` : `Hoje: semanas iniciais. Em ${dm(t.data)} o app, o PDF e a Prescrição passam sozinhos para as dietas “· semanas finais” (o paciente é avisado na véspera).`}
+          </p>
+          <table className="mt-2 w-full text-[13px] tabular" data-testid="tabela-final">
+            <thead><tr className="text-[10.5px] uppercase tracking-[0.12em] text-gray-500"><th className="py-1.5 text-left font-medium">Semanas finais</th><th className="text-right font-medium">CHO g/kg</th><th className="text-right font-medium">PTN g/kg</th><th className="text-right font-medium">LIP g/kg</th><th className="text-right font-medium">kcal</th></tr></thead>
+            <tbody>
+              {NIVEIS.map(([k, rot]) => {
+                const m = macrosDoNivel(t.niveis[k], peso, meta, t.gordura_modo || "fixa");
+                const campo = (c) => <input className="rc-input h-8 w-16 py-0.5 text-right" type="number" step="0.1" value={t.niveis[k][c]} onChange={(e) => setNv(k, c, e.target.value)} aria-label={`${rot} final ${c}`} />;
+                return (
+                  <tr key={k} className="border-t border-white/[0.05]">
+                    <td className="py-1.5 font-semibold text-white">{rot}</td><td className="text-right">{campo("cho")}</td><td className="text-right">{campo("ptn")}</td><td className="text-right">{campo("lip")}</td>
+                    <td className="text-right font-semibold text-white" data-testid={`kcal-final-${k}`}>{m && !m.erro ? f0(m.kcal) : "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {ciclo.unidade !== "semana" && <p className="mt-1 text-[12px] text-gray-400">Média da semana nas semanas finais: {f0(mediaSemana(ciclo, peso, meta, true))} kcal/dia</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function EditorHaluch({ ciclo, set, peso, meta, sit, p, avaliacoes, onAplicarFase }) {
   const setFase = (i, patch) => set({ fases: ciclo.fases.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
   const mg = p.meta_gordura;
   const alvo = mg?.min != null ? (() => {
@@ -197,11 +242,19 @@ function EditorHaluch({ ciclo, set, peso, meta, sit, p, avaliacoes }) {
           </div>
         ))}
       </div>
-      {!ciclo.trocar_pela_data && (
-        <div className="flex gap-1">{ciclo.fases.map((f, i) => (
-          <button key={i} type="button" onClick={() => set({ fase_manual: i })} aria-pressed={Number(ciclo.fase_manual) === i} className={`h-9 px-3 text-[12.5px] font-semibold ${Number(ciclo.fase_manual) === i ? "bg-rc-blue text-black" : "bg-white/[0.05] text-gray-300"}`} data-testid={`fase-btn-${i}`}>{f.nome}</button>
-        ))}</div>
-      )}
+      {/* botões das fases sempre visíveis: com "Trocar fase pela data" ligado mostram a fase de hoje; tocar em outra fixa a fase */}
+      <div className="flex flex-wrap items-center gap-1" data-testid="fases-botoes">
+        {ciclo.fases.map((f, i) => {
+          const ativa = sit?.idx === i;
+          return (
+            <button key={i} type="button" onClick={() => set({ fase_manual: i, trocar_pela_data: false })} aria-pressed={ativa}
+              className={`h-9 px-3 text-[12.5px] font-semibold ${ativa ? "bg-rc-blue text-black" : "bg-white/[0.05] text-gray-300 hover:text-white"}`} data-testid={`fase-btn-${i}`}>
+              {f.nome}{ativa && ciclo.trocar_pela_data ? " · hoje" : ""}
+            </button>
+          );
+        })}
+        <span className="ml-1 text-[11.5px] text-gray-500">{ciclo.trocar_pela_data ? "Tocar numa fase fixa essa fase (desliga a troca pela data)." : "Fase fixa: o app e o PDF usam a fase marcada."}</span>
+      </div>
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         {ciclo.fases.map((f, i) => {
           const m = macrosDaFase(f, meta, peso);
@@ -230,6 +283,9 @@ function EditorHaluch({ ciclo, set, peso, meta, sit, p, avaliacoes }) {
                   {f0(m.kcal)} kcal<br />CHO {f0(m.cho)} g · PTN {f0(m.ptn)} g · LIP {f0(m.lip)} g
                   {m.gkg && <div className="text-gray-500">{f1(m.gkg.cho)} · {f1(m.gkg.ptn)} · {f1(m.gkg.lip)} g/kg</div>}
                 </div>
+              )}
+              {onAplicarFase && m && Math.round(m.soma) === 100 && (
+                <button type="button" onClick={() => onAplicarFase(f, i)} className="rc-btn-lista mt-2 h-8 w-full text-[12px]" data-testid={`aplicar-fase-${i + 1}`}>Aplicar metas desta fase</button>
               )}
             </div>
           );

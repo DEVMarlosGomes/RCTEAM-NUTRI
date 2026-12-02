@@ -618,10 +618,12 @@ function LinhaTotal({ t, rotulo = "Total" }) {
 
 function Refeicao({
   i, r, total, config, modelos, meta, peso, favoritos, onFavoritar, onChange, onInserirRefeicao, onRemover, onMover, onDuplicar,
-  onSalvarModelo, onEstatistica, onEquivalentes, onArrastar, onSoltar, modoRecordatorio,
+  onSalvarModelo, onEstatistica, onEquivalentes, onArrastar, onSoltar, modoRecordatorio, kcalAntes,
 }) {
   const bk = `r${i}`;
   const t = totaisBloco(r);
+  // hist1: refeicao alterada desde a ultima versao registrada (kcal diferente ou refeicao nova)
+  const alterada = kcalAntes !== undefined && (kcalAntes == null || Math.abs(t.kcal - kcalAntes) >= 1);
   const sit = modoRecordatorio ? null : situacaoMeta(t.kcal, meta);
   const [obs, setObs] = useState(!!r.observacao);
   const [modeloAberto, setModeloAberto] = useState(false);
@@ -666,7 +668,7 @@ function Refeicao({
   };
 
   return (
-    <section className={`rounded-xl border ${solta ? "border-rc-blue bg-rc-blue/[0.04]" : "border-transparent"}`} data-testid={`refeicao-${i}`}
+    <section className={`rounded-xl border ${solta ? "border-rc-blue bg-rc-blue/[0.04]" : alterada ? "border-transparent border-l-rc-amber border-l-2 bg-rc-amber/[0.03]" : "border-transparent"}`} data-testid={`refeicao-${i}`} data-alterada={alterada || undefined}
       onDragOver={(e) => { e.preventDefault(); setSolta(true); }} onDragLeave={() => setSolta(false)}
       onDrop={(e) => { setSolta(false); onSoltar(e, { r: i, o: null }); }}>
       <header className="px-2 pt-3">
@@ -688,6 +690,7 @@ function Refeicao({
               {meta ? `${nf.format(meta.pct)}% · meta ${nf0.format(meta.kcal)} kcal` : "Definir % da meta"}
             </button>
           ))}
+          {alterada && <span className="h-6 bg-rc-amber/15 px-2 text-[11.5px] font-semibold leading-6 text-rc-amber" title="Mudou desde a última versão registrada">{kcalAntes == null ? "nova" : `antes ${nf0.format(kcalAntes)} kcal`}</span>}
           <div className="ml-auto flex items-center gap-3">
             <span className="tabular text-[14px]"><b className="text-white">{nf0.format(t.kcal)}</b>{meta && !modoRecordatorio && <span className="text-gray-500"> / {nf0.format(meta.kcal)}</span>}</span>
             {sit && <span className={`text-[12.5px] font-semibold ${sit.txt}`} data-testid={`${bk}-situacao`}>{sit.texto}</span>}
@@ -835,6 +838,7 @@ export function BarraTotal({ refeicoes, planejamento, peso, modoRecordatorio, on
 
 export default function EditorRefeicoes({
   refeicoes, onChange, config, modelos, planejamento, peso, favoritos, onFavoritar, onSalvarModelo, onEstatistica, modoRecordatorio = false, restricoes = [],
+  referencia = null,
 }) {
   const [equiv, setEquiv] = useState(null);
   const { grupos: gruposBase } = useGruposSubstituicao();
@@ -946,7 +950,8 @@ export default function EditorRefeicoes({
             onMover={(d) => moverRefeicao(i, d)} onDuplicar={() => duplicarRefeicao(i)}
             onSalvarModelo={onSalvarModelo ? (b) => onSalvarModelo(b, r.nome) : null}
             onEstatistica={onEstatistica ? (b) => onEstatistica(b, r.nome || "Refeição") : null}
-            onEquivalentes={modoRecordatorio ? null : setEquiv} onArrastar={arrastar} onSoltar={soltar} />
+            onEquivalentes={modoRecordatorio ? null : setEquiv} onArrastar={arrastar} onSoltar={soltar}
+            kcalAntes={referencia ? (referencia[normalizar(r.nome).trim()] ?? null) : undefined} />
         </div>
       ))}
       <button type="button" onClick={() => inserirRefeicao(refeicoes.length - 1)} className="rc-btn-secondary h-9 mt-2"><Plus className="h-4 w-4" /> Adicionar refeição</button>

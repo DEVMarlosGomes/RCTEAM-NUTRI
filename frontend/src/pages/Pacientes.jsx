@@ -5,6 +5,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertTriangle, CalendarPlus, MessageCircle, Pencil, Plus, Search, Send, Sparkles, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import SeletorObjetivos from "@/components/evonut/SeletorObjetivos";
+import { SERVICOS, ServicoTag, corDaAcao, venceEm } from "@/components/evonut/crm/servico";
 
 const emptyForm = {
   nome: "", telefone: "", email: "", data_nascimento: "", sexo: "",
@@ -147,6 +148,8 @@ export default function Pacientes() {
   const [loading, setLoading] = useState(true);
   const [etapa, setEtapa] = useState("todos");
   const [ordem, setOrdem] = useState("proxima");
+  // crm1: filtro por serviço (Todos · Nutrição · Gold · Treino)
+  const [servico, setServico] = useState("todos");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -195,10 +198,11 @@ export default function Pacientes() {
   const digitos = q.replace(/\D/g, "");
   const filtered = rows
     .filter((p) => (etapa === "todos" ? !["lead", "perdido"].includes(etapaDe(p)) : etapa === "inativo" ? ["inativo", "perdido"].includes(etapaDe(p)) : etapaDe(p) === etapa))
+    .filter((p) => servico === "todos" || p.servico === servico)
     .filter((p) => !termo || (p.nome || "").toLowerCase().includes(termo) || (digitos.length >= 3 && String(p.telefone || "").replace(/\D/g, "").includes(digitos)))
     .sort((a, b) => {
       if (ordem === "nome") return (a.nome || "").localeCompare(b.nome || "", "pt-BR");
-      if (ordem === "vencimento") return (a.plano?.dias ?? 9999) - (b.plano?.dias ?? 9999);
+      if (ordem === "vencimento") return (a.vence_em ?? a.plano?.dias ?? 9999) - (b.vence_em ?? b.plano?.dias ?? 9999);
       return String(a.proxima_consulta || "9999").localeCompare(String(b.proxima_consulta || "9999"));
     });
 
@@ -225,6 +229,16 @@ export default function Pacientes() {
           </button>
         ))}
       </div>
+      {etapa !== "lead" && (
+        <div className="mb-4 inline-flex max-w-full overflow-x-auto border border-[#1A1F26] [scrollbar-width:none]" role="tablist" aria-label="Serviço">
+          {[["todos", "Todos"], ...SERVICOS].map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={servico === k} onClick={() => setServico(k)} data-testid={`filtro-servico-${k}`}
+              className={`h-9 shrink-0 px-3.5 text-[13px] ${servico === k ? "bg-white/[0.08] font-semibold text-white" : "text-gray-400 hover:text-white"}`}>
+              {l} <span className="tabular opacity-70">{loading ? "…" : rows.filter((p) => (etapa === "todos" ? !["lead", "perdido"].includes(etapaDe(p)) : etapa === "inativo" ? ["inativo", "perdido"].includes(etapaDe(p)) : etapaDe(p) === etapa) && (k === "todos" || p.servico === k)).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {/* celular e tablet: cartões; a tabela fica a partir de 1024 px */}
       <ul className="space-y-2 lg:hidden" data-testid="cartoes-pacientes">
         {loading && [0, 1, 2].map((i) => <li key={i} className="evo-card h-24 animate-pulse-soft" />)}
@@ -245,11 +259,14 @@ export default function Pacientes() {
                 {etapa === "lead" ? (
                   <div className="mt-2 text-[12.5px] text-gray-400">{p.status_funil === "PROPOSTA_ACEITA" ? "proposta aceita" : p.formulario?.enviado_em ? "formulário enviado" : "novo contato"} · desde {dataBR(p.created_at)}</div>
                 ) : (
-                  <dl className="mt-2 grid grid-cols-3 gap-2 text-[12px]">
-                    <div><dt className="text-gray-500">Última</dt><dd className="tabular text-gray-200">{dataBR(p.ultima_consulta)}</dd></div>
-                    <div><dt className="text-gray-500">Próxima</dt><dd className="tabular text-gray-200">{p.proxima_consulta ? `${dataBR(p.proxima_consulta).slice(0, 5)} ${String(p.proxima_consulta).slice(11, 16)}` : "—"}</dd></div>
-                    <div><dt className="text-gray-500">Plano</dt><dd className={corPlano}>{plano}</dd></div>
-                  </dl>
+                  <>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
+                      <ServicoTag servico={p.servico} />
+                      {p.servico ? <span className={`tabular ${venceEm(p.vence_em)[1]}`}>vence em {venceEm(p.vence_em)[0]}</span> : <span className={corPlano}>{plano}</span>}
+                      {p.etapa_crm_rotulo && <span className="text-gray-500">· {p.etapa_crm_rotulo}</span>}
+                    </div>
+                    {p.proxima_acao && <div className={`mt-1 text-[12.5px] ${corDaAcao(p.proxima_acao)}`} data-testid="proxima-acao">→ {p.proxima_acao}</div>}
+                  </>
                 )}
               </button>
               <div className="mt-2 flex flex-wrap gap-1 border-t border-white/[0.05] px-2 py-1.5">
@@ -271,7 +288,7 @@ export default function Pacientes() {
             {etapa === "lead" ? (
               <tr><th className="w-[34%] px-4 py-3">Lead</th><th className="px-4 py-3">Origem</th><th className="px-4 py-3">Contato</th><th className="px-4 py-3">Situação</th><th className="w-[260px] px-4 py-3 text-right">Ações</th></tr>
             ) : (
-              <tr><th className="w-[30%] px-4 py-3">Paciente</th><th className="px-4 py-3">Etapa</th><th className="px-4 py-3">Última consulta</th><th className="px-4 py-3">Próxima consulta</th><th className="px-4 py-3">Plano</th><th className="w-[200px] px-4 py-3 text-right">Ações</th></tr>
+              <tr><th className="w-[28%] px-4 py-3">Paciente</th><th className="w-[110px] px-4 py-3">Serviço</th><th className="px-4 py-3">Vence em</th><th className="px-4 py-3">Etapa</th><th className="px-4 py-3">Próxima ação</th><th className="w-[200px] px-4 py-3 text-right">Ações</th></tr>
             )}
           </thead>
           <tbody>
@@ -301,10 +318,10 @@ export default function Pacientes() {
                     </>
                   ) : (
                     <>
-                      <td className="px-4 py-3 text-sm text-gray-300">{ROTULO_ETAPA[etapaDe(p)]}</td>
-                      <td className="px-4 py-3 text-sm tabular text-gray-300">{dataBR(p.ultima_consulta)}</td>
-                      <td className="px-4 py-3 text-sm tabular text-gray-300">{p.proxima_consulta ? `${dataBR(p.proxima_consulta)} ${String(p.proxima_consulta).slice(11, 16)}` : "—"}</td>
-                      <td className={`px-4 py-3 text-sm ${corPlano}`}>{plano}</td>
+                      <td className="px-4 py-3"><ServicoTag servico={p.servico} /></td>
+                      <td className={`px-4 py-3 text-sm tabular ${p.servico ? venceEm(p.vence_em)[1] : corPlano}`}>{p.servico ? venceEm(p.vence_em)[0] : plano}</td>
+                      <td className="px-4 py-3 text-sm text-gray-300">{p.etapa_crm_rotulo || ROTULO_ETAPA[etapaDe(p)]}</td>
+                      <td className={`px-4 py-3 text-sm ${corDaAcao(p.proxima_acao)}`}>{p.proxima_acao || "—"}</td>
                       <td className="px-4 py-3" onClick={parar}><div className="flex justify-end gap-0.5">
                         {link && <a href={link} target="_blank" rel="noopener noreferrer" className="evo-btn-ghost p-2" title="WhatsApp" aria-label={`WhatsApp de ${p.nome}`}><MessageCircle className="w-4 h-4" /></a>}
                         <Link to="/agenda" className="evo-btn-ghost p-2" title="Agendar retorno" aria-label="Agendar retorno"><CalendarPlus className="w-4 h-4" /></Link>

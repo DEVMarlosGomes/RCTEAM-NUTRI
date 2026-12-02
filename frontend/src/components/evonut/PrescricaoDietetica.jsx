@@ -17,9 +17,10 @@ import Combobox from "./dieta/Combobox";
 import { PromptDialogo } from "./dieta/Dialogo";
 import { EstatisticaRefeicaoModal } from "./dieta/Nutrientes";
 import useDietaConfig from "./dieta/useDietaConfig";
-import { itensParaSalvar } from "./dieta/calculos";
+import { itensParaSalvar, nf0, normalizar, totaisDia } from "./dieta/calculos";
+import RegistrarAjuste from "./dieta/RegistrarAjuste";
 import { draftDoPlano, draftNovo, payloadDoDraft } from "./dieta/plano";
-import { DIAS, ROTULO_NIVEL, situacaoDoCiclo } from "@/lib/ciclos";
+import { DIAS, rotuloChave, situacaoDoCiclo } from "@/lib/ciclos";
 
 // salvar() ja avisa o erro; os demais fluxos so avisam o que ainda nao foi avisado
 const avisarErro = (error) => {
@@ -55,7 +56,7 @@ async function abrirPdf(janela, url, nomeArquivo) {
  * Prescricao dietetica no formato do NutriDiet: varias dietas por paciente em abas, refeicoes com
  * opcoes "OU", copiar/colar, modelos, lista de substituicao, estatistica, "Outras opcoes" e PDF.
  */
-export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
+export default function PrescricaoDietetica({ d, reload }) {
   const pid = d.patient.id;
   const { config, recarregar, salvar: salvarConfig } = useDietaConfig();
   const [planos, setPlanos] = useState(null);
@@ -78,6 +79,9 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
   useEffect(() => { carregarEstrutura().then(setEstruturaForm).catch(() => {}); }, []);
   const preferencias = useMemo(() => preferenciasDe(d.anamnese_v2), [d.anamnese_v2]);
   const [modelosDieta, setModelosDieta] = useState(false);
+  // hist1: ao salvar abre "Registrar ajuste"; a Prescricao mostra o que mudou desde a ultima versao registrada
+  const [ajusteDe, setAjusteDe] = useState(null);
+  const [referencia, setReferencia] = useState(null);
 
   const dRef = useRef(d);
   dRef.current = d;
@@ -146,6 +150,20 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
     } finally {
       setSalvando(false);
     }
+  };
+  const carregarReferencia = useCallback((id) => {
+    if (!id) { setReferencia(null); return; }
+    api.get(`/patients/${pid}/planos-manuais/${id}/ajustes/referencia`).then((r) => {
+      const ref = r.data;
+      setReferencia(ref?.versao ? { ...ref, refeicoes: Object.fromEntries(Object.entries(ref.refeicoes || {}).map(([k, v]) => [normalizar(k).trim(), v])) } : null);
+    }).catch(() => setReferencia(null));
+  }, [pid]);
+  useEffect(() => { carregarReferencia(draft?.id); }, [draft?.id, carregarReferencia]);
+  // Salvar pelo botao: grava e abre o registro do ajuste (se algo mudou ou ainda nao ha versao registrada)
+  const salvarERegistrar = async () => {
+    const mudou = sujo || !draft.id;
+    const data = await salvar();
+    if (data?.id && (mudou || !referencia)) setAjusteDe(data.id);
   };
   const garantirSalvo = async () => (sujo || !draft.id ? salvar({ silencioso: true }) : { id: draft.id });
 
@@ -270,6 +288,7 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
       abrir(data);
       setDonato(false);
       toast.success(`${data.titulo} salva. O plano anterior continua guardado.`);
+      setAjusteDe(data.id);
     } catch (error) { toast.error(formatApiError(error.response?.data?.detail)); }
   };
   const descartarDonato = async () => {
@@ -341,6 +360,7 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
 
       <FaixaCiclo ciclo={d.patient?.ciclo_carbo} draft={draft} planos={planos} onAbrir={trocarPara} />
 
+      {referencia && <ReferenciaVersao referencia={referencia} kcal={totaisDia(draft.refeicoes).kcal} />}
       <BarraTotal refeicoes={draft.refeicoes} peso={peso} planejamento={draft.planejamento} onOutrasOpcoes={() => setOutras("vitaminas")} />
 
       <PreferenciasContext.Provider value={preferencias}>
@@ -386,6 +406,7 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
                 }}
                 onSalvarModelo={(bloco, nomeRefeicao) => setPrompt({ tipo: "modeloRefeicao", bloco, sugestao: nomeRefeicao })}
                 onEstatistica={(bloco, titulo) => setEstatistica({ bloco, titulo })}
+                referencia={referencia?.refeicoes || null}
               />
             </div>
           </div>
@@ -393,7 +414,7 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
           <ObservacoesDieta itens={draft.recomendacoes} onChange={(v) => set("recomendacoes", v)} orientacoes={orientacoes} />
 
           <div className="mt-6 pt-5 border-t border-white/[0.06] flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => salvar().catch(() => {})} disabled={salvando} className="rc-btn-primary min-w-[120px]">
+            <button type="button" onClick={() => salvarERegistrar().catch(() => {})} disabled={salvando} data-testid="salvar-dieta" className="rc-btn-primary min-w-[120px]">
               {salvando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Salvar
             </button>
             <button type="button" onClick={apagar} className="rc-btn-secondary"><Trash2 className="w-4 h-4" /> Apagar</button>
@@ -406,6 +427,10 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
       {!gaveta.fixada && <PreferenciasGaveta paciente={d.patient} anamnese={d.anamnese_v2} estrutura={estruturaForm} estado={gaveta} />}
       </PreferenciasContext.Provider>
 
+      {ajusteDe && (
+        <RegistrarAjuste pid={pid} planoId={ajusteDe} nome={d.patient?.nome} onFechar={() => setAjusteDe(null)}
+          onSalvo={() => { carregarReferencia(draft?.id); reload?.(); }} />
+      )}
       {gerarPdf && <GerarPdfDialogo pid={pid} titulo={draft.titulo} garantirSalvo={garantirSalvo} onClose={() => setGerarPdf(false)} />}
       {importar && <ImportarDieta d={d} onImportado={aposImportar} onClose={() => setImportar(false)} />}
       {modelosDieta && (
@@ -443,18 +468,33 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
 }
 
 
+/** hist1: "2.200 kcal · antes 2.400 (−200)" em relação à última versão registrada. */
+function ReferenciaVersao({ referencia, kcal }) {
+  if (referencia.kcal == null) return null;
+  const dif = Math.round(kcal - referencia.kcal);
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 px-1 text-[12.5px] text-gray-400" data-testid="referencia-versao">
+      <span><b className="text-white tabular">{nf0.format(kcal)} kcal</b> · antes {nf0.format(referencia.kcal)} (v{referencia.versao})</span>
+      {dif !== 0 && <span className={`font-semibold tabular ${dif < 0 ? "text-rc-blueLight" : "text-rc-amber"}`}>({dif > 0 ? "+" : "−"}{nf0.format(Math.abs(dif))})</span>}
+      {dif === 0 && <span className="text-gray-500">sem mudança de calorias</span>}
+    </div>
+  );
+}
+
 /** Ciclo de carbo (cid1/cic1): o que vale hoje e qual dieta usar. */
 function FaixaCiclo({ ciclo, draft, planos, onAbrir }) {
   if (!ciclo) return null;
   const sit = situacaoDoCiclo(ciclo);
   if (!sit) return null;
-  const rotulo = (chave) => (chave?.startsWith("fase") ? (() => { const f = ciclo.fases?.[Number(chave.slice(4)) - 1]; return f ? `${f.nome} · ${f.tipo === "low" ? "low" : "high"} carb` : chave; })() : ROTULO_NIVEL[chave] || chave);
+  const rotulo = (chave) => rotuloChave(ciclo, chave);
   const hoje = ciclo.tipo === "haluch"
     ? (sit.terminou ? "ciclo terminado" : sit.antesDoInicio ? `começa em ${String(ciclo.inicio).split("-").reverse().join("/")}` : `${rotulo(sit.chave)}${sit.semanaNaFase ? ` · semana ${sit.semanaNaFase} de ${sit.semanasFase}` : ""}`)
     : ciclo.unidade === "semana" ? `${rotulo(sit.chave)} · semana ${sit.semana}` : `${rotulo(sit.chave)} (${DIAS.find(([k]) => k === sit.dia)?.[1] || ""})`;
-  const dietaHoje = (planos || []).find((x) => x.ciclo_tipo === sit.chave);
+  // semanas finais (cid1): sem a dieta "· semanas finais", vale a do nível
+  const dietaHoje = (planos || []).find((x) => x.ciclo_tipo === sit.chave) || (planos || []).find((x) => x.ciclo_tipo === sit.nivel);
+  const baseDesta = String(draft?.ciclo_tipo || "").replace(/_final$/, "");
   const diasDesta = draft?.ciclo_tipo && ciclo.tipo === "nivel" && ciclo.unidade !== "semana"
-    ? DIAS.filter(([k]) => (ciclo.semana || {})[k] === draft.ciclo_tipo).map(([, r]) => r).join(", ") : "";
+    ? DIAS.filter(([k]) => (ciclo.semana || {})[k] === baseDesta).map(([, r]) => r).join(", ") : "";
   return (
     <div className="rc-card flex flex-wrap items-center gap-x-4 gap-y-2 border-l-2 border-rc-blue px-4 py-2.5 text-[13px]" data-testid="faixa-ciclo">
       <span className="text-gray-400">Ciclo de carbo · hoje: <b className="text-white">{hoje}</b></span>

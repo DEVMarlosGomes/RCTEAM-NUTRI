@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import {
   LayoutDashboard, Users, CalendarDays, LogOut, Bot, Stethoscope, Settings, Database,
-  BookOpenText, PackagePlus, Menu, X, Wallet, SlidersHorizontal, MessageCircle, ClipboardList, MessagesSquare,
+  BookOpenText, PackagePlus, Menu, X, Wallet, SlidersHorizontal, MessageCircle, ClipboardList, MessagesSquare, KanbanSquare,
 } from "lucide-react";
 import RCLogo from "./RCLogo";
 
@@ -16,6 +16,7 @@ const groups = [
       { to: "/dashboard", label: "Painel", icon: LayoutDashboard, testid: "nav-dashboard" },
       { to: "/agenda", label: "Agenda", icon: CalendarDays, testid: "nav-agenda" },
       { to: "/pacientes", label: "Pacientes", icon: Users, testid: "nav-pacientes" },
+      { to: "/clientes", label: "Clientes · funil", icon: KanbanSquare, testid: "nav-clientes" },
       { to: "/consultorio", label: "Consultório", icon: Stethoscope, testid: "nav-consultorio" },
       { to: "/pagamentos", label: "Pagamentos", icon: Wallet, testid: "nav-pagamentos" },
     ],

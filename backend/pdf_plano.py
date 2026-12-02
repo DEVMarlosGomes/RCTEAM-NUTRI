@@ -50,6 +50,15 @@ def nome_limpo(nome: str) -> str:
     return n or str(nome or "")
 
 
+def nome_generico(nome: str) -> str:
+    """'Arroz, integral, cozido' → 'Arroz integral cozido' (sem marca, sem vírgulas de tabela)."""
+    n = nome_limpo(nome)
+    n = re.sub(r"\s*,\s*", " ", n)
+    n = re.sub(r"\(a\)|\(o\)", "", n)
+    n = re.sub(r"\s+", " ", n).strip()
+    return n[:1].upper() + n[1:] if n else n
+
+
 def _esc(v) -> str:
     return html.escape(str(v if v is not None else ""))
 
@@ -101,7 +110,7 @@ def quantidade(item: dict) -> str:
     except (TypeError, ValueError):
         g = 0
     unidade = "ml" if "ml" in medida.lower() else "g"
-    gramas = f"{_num(g)} {unidade}" if g else ""
+    gramas = f"{_num(g, 0 if g >= 10 else 1)} {unidade}" if g else ""
     if not medida or medida.lower() == "gramas":
         return gramas
     try:
@@ -109,7 +118,8 @@ def quantidade(item: dict) -> str:
     except (TypeError, ValueError):
         q = 0
     caseira = f"{_num(q)} {_plural(medida, q)}".strip()
-    return f"{caseira} · {gramas}" if gramas else caseira
+    # "3 unidades (135 g)": medida caseira primeiro, gramas entre parênteses
+    return f"{caseira} ({gramas})" if gramas else caseira
 
 
 # ── orientações: tema e etiqueta ───────────────────────────────────────────
@@ -268,99 +278,198 @@ def _bloco_ciclo(paciente: dict, plano: dict, hoje: datetime) -> str:
     return f'<div class="ciclo">CICLO DE CARBOIDRATO · {" · ".join(partes)}</div>'
 
 
+# ── PDF do plano (2ª etapa · pdf1): página 1 para a geladeira; depois refeições com "Ou:", sem marcas ──
+CSS_PDF1 = f"""
+@page {{ size: A4; margin: 16mm 12mm 22mm 12mm;
+  @top-left {{ content: string(cab); font-family: 'Montserrat', Arial, sans-serif; font-size: 7.5pt; font-weight: 800;
+    letter-spacing: 1.5pt; color: #000; border-bottom: 1.5pt solid {AZUL}; vertical-align: bottom; padding-bottom: 2mm; }}
+  @bottom-left {{ content: "{INSTAGRAM}"; background: #000; color: #fff; font-family: 'DM Sans', Arial, sans-serif; font-size: 8.5pt;
+    padding-left: 6mm; margin-bottom: 6mm; }}
+  @bottom-center {{ content: ""; background: #000; margin-bottom: 6mm; }}
+  @bottom-right {{ content: string(rod) " · pág. " counter(page) "/" counter(pages); background: #000; color: #fff;
+    font-family: 'DM Sans', Arial, sans-serif; font-size: 8.5pt; padding-right: 6mm; margin-bottom: 6mm; }} }}
+@page :first {{ margin-top: 10mm; @top-left {{ content: none; border: none; }} }}
+.rod-str {{ string-set: rod content(); height: 0; overflow: hidden; color: transparent; font-size: 1pt; }}
+.topo .sub {{ color: {AZUL}; font-weight: 800; font-size: 7pt; letter-spacing: 1.2pt; margin-top: 1mm; white-space: nowrap; }}
+.gel-cab {{ width: 100%; border-collapse: collapse; margin: 5mm 0 3mm; }}
+.gel-cab .nome {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 900; font-size: 17pt; text-transform: uppercase; line-height: 1.1; }}
+.gel-cab .para {{ margin: 1mm 0 0; font-size: 9.5pt; color: #444; }}
+.gel-cab .dir {{ text-align: right; vertical-align: top; white-space: nowrap; }}
+.gel-cab .kcal {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 900; font-size: 20pt; line-height: 1; }}
+.gel-cab .kcal small {{ font-size: 8.5pt; color: #666; font-weight: 600; }}
+.gel-cab .agua {{ font-size: 9pt; color: {AZUL}; font-weight: 700; margin-top: 1.5mm; }}
+.gel {{ width: 100%; border-collapse: collapse; }}
+.gel td {{ border-top: 0.8pt solid #e3e3e3; padding: 2.6mm 2mm; vertical-align: top; }}
+.gel .h {{ width: 23mm; font-family: 'Montserrat', Arial, sans-serif; font-weight: 900; font-size: 15pt; color: {AZUL}; line-height: 1; }}
+.gel .n {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 800; font-size: 10pt; text-transform: uppercase; margin-bottom: 1mm; }}
+.gel .a {{ font-size: 9.5pt; line-height: 1.45; }}
+.gel tr {{ page-break-inside: avoid; }}
+.gel-nota {{ margin-top: 4mm; font-size: 9pt; color: #555; font-weight: 700; }}
+.quebra {{ page-break-before: always; }}
+.p2 .nome-az {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 900; font-size: 16pt; color: {AZUL}; text-transform: uppercase; }}
+.p2 .para {{ font-size: 9.5pt; color: #444; margin: 0.5mm 0 3.5mm; }}
+.box {{ border: 0.8pt solid #ddd; border-radius: 3mm; padding: 3mm 4mm; margin-bottom: 3.5mm; page-break-inside: avoid; }}
+.box .t {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 800; font-size: 8pt; letter-spacing: 1.2pt; color: {AZUL}; text-transform: uppercase; }}
+.box p {{ margin: 1.2mm 0 0; font-size: 9.5pt; }}
+.rn table {{ width: 100%; border-collapse: collapse; margin-top: 2mm; }}
+.rn td {{ text-align: center; font-size: 8pt; color: #555; text-transform: uppercase; letter-spacing: 0.6pt; }}
+.rn td b {{ display: block; font-size: 13pt; color: #000; text-transform: none; letter-spacing: 0; }}
+.rn .k b {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 900; font-size: 18pt; }}
+.rn .pt b {{ color: {AZUL}; }} .rn .gd b {{ color: #8A8F96; }}
+.rn .barra {{ height: 2.4mm; border-radius: 2mm; overflow: hidden; margin-top: 3mm; background: #eee; }}
+.rn .barra div {{ height: 100%; float: left; }}
+.rf {{ border: 0.8pt solid #ddd; border-radius: 3mm; margin-top: 3.5mm; page-break-inside: avoid; overflow: hidden; }}
+.rf .hd {{ width: 100%; border-collapse: collapse; background: #000; color: #fff; }}
+.rf .hd td {{ padding: 2.6mm 4mm; }}
+.rf .hd .hr {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 900; font-size: 12pt; color: {AZUL}; white-space: nowrap; width: 1%; }}
+.rf .hd .nm {{ font-family: 'Montserrat', Arial, sans-serif; font-weight: 800; font-size: 10.5pt; text-transform: uppercase; }}
+.rf .hd .mc {{ text-align: right; font-size: 7.5pt; color: #bbb; white-space: nowrap; }} .rf .hd .mc b {{ color: #fff; font-size: 8.5pt; }}
+.it {{ width: 100%; border-collapse: collapse; }}
+.it td {{ padding: 2.2mm 4mm; border-bottom: 0.5pt solid #f0f0f0; vertical-align: top; }}
+.it .ali {{ width: 50%; }} .it .ali b {{ font-size: 10pt; }} .it .ali .qt {{ font-size: 9pt; color: #444; margin-top: 0.4mm; }}
+.it .ali .ob {{ font-size: 8.5pt; color: #777; font-style: italic; }}
+.it .alt {{ width: 50%; font-size: 8.8pt; color: #333; text-align: left; }} .it .alt div {{ margin-bottom: 0.6mm; }} .it .alt b {{ color: {AZUL}; }}
+.rf .opt {{ padding: 2mm 4mm 0; font-size: 7.5pt; font-weight: 800; letter-spacing: 1pt; color: {AZUL}; }}
+.rf .obs {{ margin: 2.5mm 4mm 3mm; background: #f4f4f4; border-radius: 2mm; padding: 2mm 3mm; font-size: 9pt; }}
+.rf .obs .t {{ font-size: 7.5pt; font-weight: 800; letter-spacing: 1.2pt; color: #000; display: block; margin-bottom: 0.6mm; }}
+"""
+
+
+def _dieta_para(paciente: dict, plano: dict) -> str:
+    """'todos os dias' ou, com ciclo de carbo, o tipo do dia: 'Dia alto · Seg, Qua, Sex'."""
+    import ciclos as ciclos_mod
+    ciclo, tipo = paciente.get("ciclo_carbo"), plano.get("ciclo_tipo")
+    if not ciclo or not tipo:
+        return "todos os dias"
+    curto = {"seg": "Seg", "ter": "Ter", "qua": "Qua", "qui": "Qui", "sex": "Sex", "sab": "Sáb", "dom": "Dom"}
+    rot = ciclos_mod.rotulo_tipo(ciclo, tipo) or tipo
+    rot = {"Carbo alto": "Dia alto", "Carbo médio": "Dia médio", "Carbo baixo": "Dia baixo"}.get(rot, rot)
+    dias = ciclos_mod.dias_do_tipo(ciclo, tipo)
+    return f"{rot} · {', '.join(curto.get(d, d) for d in dias)}" if dias else rot
+
+
+def _agua_texto(plano: dict, paciente: dict) -> str:
+    pd = plano.get("prescricao_dietetica") or {}
+    try:
+        lmin, lmax = float(pd.get("agua_min_ml") or 0) / 1000, float(pd.get("agua_max_ml") or 0) / 1000
+    except (TypeError, ValueError):
+        lmin = lmax = 0
+    if lmin and lmax:
+        return f"{_num(lmin)} a {_num(lmax)} litros por dia"
+    if lmin or lmax:
+        return f"{_num(lmin or lmax)} litros por dia"
+    return "3 a 5 litros por dia"
+
+
+def _itens_validos(itens: list) -> list:
+    return [it for it in itens or [] if nome_generico(it.get("nome") or it.get("alimento_nome") or "")]
+
+
+def _linha_geladeira(it: dict) -> str:
+    return f"{_esc(nome_generico(it.get('nome') or it.get('alimento_nome')))} · {_esc(quantidade(it))}"
+
+
+def _tabela_itens(itens: list, com_ou: bool) -> str:
+    linhas = ""
+    for it in _itens_validos(itens):
+        ob = f'<div class="ob">{_esc(it["observacao"])}</div>' if (it.get("observacao") or "").strip() else ""
+        subs = [s for s in (it.get("substitutos") or []) if (s.get("nome") or s.get("alimento_nome"))] if com_ou else []
+        ou = "".join(f'<div><b>Ou:</b> {_esc(nome_generico(s.get("nome") or s.get("alimento_nome")))} · {_esc(quantidade(s))}</div>' for s in subs)
+        linhas += (f'<tr><td class="ali"><b>{_esc(nome_generico(it.get("nome") or it.get("alimento_nome")))}</b><div class="qt">{_esc(quantidade(it))}</div>{ob}</td>'
+                   f'<td class="alt">{ou}</td></tr>')
+    return f'<table class="it">{linhas}</table>' if linhas else ""
+
+
 def html_plano(paciente: dict, plano: dict, opcoes: Optional[dict] = None, hoje: Optional[datetime] = None) -> str:
-    o = {"ou": True, "macros": True, "orientacoes": True, "total": True, **(opcoes or {})}
+    o = {"ou": True, "macros": True, "orientacoes": True, "total": True, "versao": None, **(opcoes or {})}
     hoje = hoje or datetime.now()
     t = plano.get("totais_dia") or {}
     kcal = float(t.get("energia_kcal") or 0)
     p, c, g, fib = (float(t.get(k) or 0) for k in ("proteinas_g", "carboidratos_g", "lipidios_g", "fibras_g"))
-    pct = lambda grama, f: round(grama * f / kcal * 100) if kcal else 0
+    pct = lambda grama, f: round(grama * f / kcal * 100) if kcal else 0  # noqa: E731
     nome_pac = paciente.get("nome") or ""
-    corpo = f'<div class="cab-str">PLANO ALIMENTAR · {_esc(nome_pac.upper())}</div>'
-    corpo += (f'<div class="topo"><table><tr><td>{f"<img class=logo src={LOGO_BRANCO} />" if LOGO_BRANCO else "<b>ROGÉRIO COSTA</b>"}</td>'
-              f'<td class="pa">PLANO ALIMENTAR<div class="data">{hoje.strftime("%d/%m/%Y")}</div></td></tr></table></div>')
-    corpo += (f'<div class="para"><div class="rot">Dieta para</div><div class="nome">{_esc(nome_pac)}</div>'
-              + (f'<div class="obj">{_esc(plano.get("objetivo"))}{" · " + _esc(plano.get("titulo")) if plano.get("titulo") else ""}</div>' if plano.get("objetivo") or plano.get("titulo") else "")
-              + "</div>")
-    corpo += (f'<div class="resumo"><table><tr><td><div class="kcal">{_num(kcal, 0)} <small>kcal/dia</small></div></td>'
-              f'<td class="m"><b>{_num(p, 0)} g</b><span>Proteínas · {pct(p, 4)}%</span></td>'
-              f'<td class="m"><b>{_num(c, 0)} g</b><span>Carboidratos · {pct(c, 4)}%</span></td>'
-              f'<td class="m"><b>{_num(g, 0)} g</b><span>Gorduras · {pct(g, 9)}%</span></td>'
-              f'<td class="m"><b>{_num(fib, 0)} g</b><span>Fibras</span></td></tr></table>'
-              f'<div class="barra"><div style="width:{pct(p, 4)}%;background:#0081FD"></div><div style="width:{pct(c, 4)}%;background:#FFFFFF"></div>'
-              f'<div style="width:{max(0, 100 - pct(p, 4) - pct(c, 4))}%;background:#7FC0FF"></div></div></div>')
-    corpo += _bloco_ciclo(paciente, plano, hoje)
+    versao = f"Plano v{o['versao']}" if o.get("versao") else "Plano"
+    para = _dieta_para(paciente, plano)
+    agua = _agua_texto(plano, paciente)
+    refeicoes = [r for r in plano.get("refeicoes") or [] if _itens_validos(r.get("alimentos")) or (r.get("nome") or "").strip()]
+    logo = f"<img class=logo src={LOGO_BRANCO} />" if LOGO_BRANCO else "<b>ROGÉRIO COSTA</b>"
 
-    # cartões curtos: hidratação + orientações principais
-    pd = plano.get("prescricao_dietetica") or {}
-    agua = ""
-    if pd.get("agua_min_ml") or pd.get("agua_max_ml"):
-        lmin = _num((float(pd.get("agua_min_ml") or 0)) / 1000)
-        lmax = _num((float(pd.get("agua_max_ml") or 0)) / 1000)
-        agua = f"Beba de {lmin} a {lmax} litros de água por dia, distribuídos ao longo do dia." if pd.get("agua_max_ml") else f"Beba pelo menos {lmin} litros de água por dia."
+    corpo = f'<div class="rod-str">{_esc(versao)} · {hoje.strftime("%d/%m/%Y")}</div>'
+    # Página 1 — resumo do dia para a geladeira (sem alternativas)
+    corpo += (f'<div class="topo"><table><tr><td>{logo}</td><td class="pa">PLANO ALIMENTAR'
+              f'<div class="sub">RESUMO DO DIA · PARA A GELADEIRA</div></td></tr></table></div>')
+    corpo += (f'<table class="gel-cab"><tr><td><div class="nome">{_esc(nome_pac)}</div><div class="para">Dieta para: <b>{_esc(para)}</b></div></td>'
+              f'<td class="dir"><div class="kcal">{_num(kcal, 0)} <small>kcal</small></div><div class="agua">Água: {_esc(agua)}</div></td></tr></table>')
+    linhas = ""
+    for r in refeicoes:
+        itens = "<br/>".join(_linha_geladeira(it) for it in _itens_validos(r.get("alimentos")))
+        linhas += (f'<tr><td class="h">{_esc((r.get("horario") or "").strip()[:5])}</td>'
+                   f'<td><div class="n">{_esc(r.get("nome") or "Refeição")}</div><div class="a">{itens}</div></td></tr>')
+    corpo += f'<table class="gel">{linhas}</table><div class="gel-nota">Substituições e orientações completas nas próximas páginas.</div>'
+
+    # Página 2 em diante — refeições completas
+    corpo += f'<div class="quebra p2"><div class="cab-str">PLANO ALIMENTAR · {hoje.strftime("%d.%m.%Y")} · {_esc(versao.upper().replace("PLANO V", "PLANO v"))}</div>'
+    corpo += f'<div class="nome-az">{_esc(nome_pac)}</div><div class="para">Dieta para: <b>{_esc(para)}</b>{" · " + _esc(plano.get("objetivo")) if plano.get("objetivo") else ""}</div>'
+    corpo += f'<div class="box"><span class="t">Orientações</span><p>Água: {_esc(agua)}, distribuídos ao longo do dia.</p></div>'
+    pp, pc = pct(p, 4), pct(c, 4)
+    pg = max(0, 100 - pp - pc) if kcal else 0
+    corpo += (f'<div class="box rn"><span class="t">Resumo nutricional da dieta</span><table><tr>'
+              f'<td class="k"><b>{_num(kcal, 0)}</b>kcal</td><td class="pt"><b>{_num(p, 0)} g</b>Proteínas · {pp}%</td>'
+              f'<td><b>{_num(c, 0)} g</b>Carboidratos · {pc}%</td><td class="gd"><b>{_num(g, 0)} g</b>Gorduras · {pg}%</td>'
+              f'<td><b>{_num(fib, 0)} g</b>Fibras</td></tr></table>'
+              f'<div class="barra"><div style="width:{pp}%;background:{AZUL}"></div><div style="width:{pc}%;background:#000"></div>'
+              f'<div style="width:{pg}%;background:#9AA3AE"></div></div></div>')
+    for r in refeicoes:
+        tt = r.get("totais") or {}
+        mac = (f'<td class="mc"><b>{_num(tt.get("energia_kcal"), 0)}</b> kcal · Prot <b>{_num(tt.get("proteinas_g"), 0)}</b> · Carb <b>{_num(tt.get("carboidratos_g"), 0)}</b>'
+               f' · Gord <b>{_num(tt.get("lipidios_g"), 0)}</b> · Fibras <b>{_num(tt.get("fibras_g"), 0)}</b></td>') if o["macros"] else ""
+        corpo += (f'<div class="rf"><table class="hd"><tr><td class="hr">{_esc((r.get("horario") or "").strip()[:5])}</td>'
+                  f'<td class="nm">{_esc(r.get("nome") or "Refeição")}</td>{mac}</tr></table>{_tabela_itens(r.get("alimentos"), o["ou"])}')
+        if o["ou"]:
+            for i, op in enumerate(r.get("opcoes") or [], 2):
+                tab = _tabela_itens(op.get("alimentos"), True)
+                if tab:
+                    corpo += f'<div class="opt">OU · OPÇÃO {i}</div>{tab}'
+        if (r.get("observacao") or "").strip():
+            corpo += f'<div class="obs"><span class="t">OBSERVAÇÕES</span>{_esc(r["observacao"])}</div>'
+        corpo += "</div>"
+    if o["total"]:
+        corpo += (f'<div class="total"><table><tr><td class="tit">TOTAL DO DIA</td>'
+                  f'<td style="text-align:right"><b style="font-size:13pt">{_num(kcal, 0)} kcal</b> &nbsp; Prot {_num(p, 0)} g · Carb {_num(c, 0)} g · Gord {_num(g, 0)} g · Fibras {_num(fib, 0)} g</td></tr></table></div>')
+    for ls in [x for x in (plano.get("listas_substituicao") or []) if x.get("alimentos")]:
+        corpo += (f'<div class="rf"><table class="hd"><tr><td class="nm">Lista de substituição · {_esc(ls.get("nome") or "")}</td></tr></table>'
+                  f'{_tabela_itens(ls["alimentos"], False)}</div>')
+    corpo += "</div>"
+
+    # Orientações por tema (água já está no quadro acima)
     blocos_or = [(r.get("titulo") or "", r.get("texto") or "") for r in (plano.get("recomendacoes") or []) if (r.get("titulo") or r.get("texto") or "").strip()]
     blocos_or += [(x.get("titulo") or "", x.get("conteudo") or "") for x in (plano.get("orientacoes") or [])]
     if (plano.get("observacoes") or "").strip():
         blocos_or.append(("Orientações", plano["observacoes"]))
-    curtas = [f for _, tx in blocos_or for f in _frases(tx)][:2]
-    tem_pagina = o["orientacoes"] and blocos_or
-    cards = []
-    if agua:
-        cards.append(f'<td class="card"><div class="t">Hidratação</div><p>{_esc(agua)}</p></td>')
-    if curtas:
-        cards.append('<td class="card"><div class="t">Orientações</div>' + "".join(f"<p>{_esc(f)}</p>" for f in curtas)
-                     + ('<p style="color:#0081FD;font-weight:700">Leia todas na página de orientações, no fim do plano.</p>' if tem_pagina else "") + "</td>")
-    if cards:
-        corpo += f'<table class="cards"><tr>{"".join(cards)}</tr></table>'
-
-    # refeições
-    for ref in plano.get("refeicoes") or []:
-        tabela = _alimentos(ref.get("alimentos") or [], o["ou"])
-        if not tabela and not (ref.get("nome") or "").strip():
-            continue
-        horario = (ref.get("horario") or "").strip()
-        mac = f'<td class="mac">{_macros(ref.get("totais") or {}, True)}</td>' if o["macros"] else ""
-        corpo += (f'<div class="ref"><div class="h"><table><tr><td>{f"<span class=selo>{_esc(horario)}</span>" if horario else ""}'
-                  f'<span class="nome">{_esc(ref.get("nome") or "Refeição")}</span></td>{mac}</tr></table></div>{tabela}')
-        if o["ou"]:
-            for i, op in enumerate(ref.get("opcoes") or [], 2):
-                tab_op = _alimentos(op.get("alimentos") or [], True)
-                if tab_op:
-                    corpo += f'<div class="opc">OU · OPÇÃO {i}</div>{tab_op}'
-        if (ref.get("observacao") or "").strip():
-            corpo += f'<div class="robs">{_esc(ref["observacao"])}</div>'
-        corpo += "</div>"
-
-    if o["total"]:
-        corpo += (f'<div class="total"><table><tr><td class="tit">TOTAL DO DIA</td>'
-                  f'<td style="text-align:right"><b style="font-size:13pt">{_num(kcal, 0)} kcal</b> &nbsp; P {_num(p, 0)} g · C {_num(c, 0)} g · G {_num(g, 0)} g · Fibras {_num(fib, 0)} g</td></tr></table></div>')
-
-    listas = [ls for ls in (plano.get("listas_substituicao") or []) if ls.get("alimentos")]
-    for ls in listas:
-        corpo += f'<div class="ref"><div class="h"><span class="nome">Lista de substituição · {_esc(ls.get("nome") or "")}</span></div>{_alimentos(ls["alimentos"], False)}</div>'
-
-    # página de orientações por tema, com etiquetas
-    if tem_pagina:
+    if o["orientacoes"] and blocos_or:
         por_tema = {}
         for titulo, texto in blocos_or:
             for f in _frases(texto):
+                if re.search(r"\b(litros?|ml)\b.*\bágua\b|\bágua\b.*\b(litros?|ml)\b", f, re.I):
+                    continue  # água num quadro só
                 nome_t, letra = tema(titulo, f)
                 por_tema.setdefault((nome_t, letra), []).append(f)
-        corpo += '<div class="orient"><h2>Orientações do plano</h2>'
-        for (nome_t, letra), frases in por_tema.items():
-            itens = ""
-            for f in frases:
-                pil = _pilulas(f)
-                tag = etiqueta(f)
-                classe = {"PODE": "pode", "EVITE": "evite", "ATÉ 100 G": "ate"}.get(tag or "")
-                tag_html = f'<span class="tag {classe}">{tag}</span>' if tag else ""
-                if pil:
-                    itens += f'<li>{tag_html}<b>{_esc(pil[0])}:</b> ' + "".join(f'<span class="pil">{_esc(x)}</span>' for x in pil[1]) + "</li>"
-                else:
-                    itens += f"<li>{tag_html}{_esc(f)}</li>"
-            corpo += f'<div class="oc"><span class="ic">{_esc(letra)}</span><span class="tt">{_esc(nome_t)}</span><ul>{itens}</ul></div>'
-        corpo += "</div>"
-    return f'<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"/><style>{CSS}</style></head><body>{corpo}</body></html>'
+        if por_tema:
+            corpo += '<div class="orient"><h2>Orientações do plano</h2>'
+            for (nome_t, letra), frases in por_tema.items():
+                itens = ""
+                for f in frases:
+                    pil = _pilulas(f)
+                    tag = etiqueta(f)
+                    classe = {"PODE": "pode", "EVITE": "evite", "ATÉ 100 G": "ate"}.get(tag or "")
+                    tag_html = f'<span class="tag {classe}">{tag}</span>' if tag else ""
+                    if pil:
+                        itens += f'<li>{tag_html}<b>{_esc(pil[0])}:</b> ' + "".join(f'<span class="pil">{_esc(x)}</span>' for x in pil[1]) + "</li>"
+                    else:
+                        itens += f"<li>{tag_html}{_esc(f)}</li>"
+                corpo += f'<div class="oc"><span class="ic">{_esc(letra)}</span><span class="tt">{_esc(nome_t)}</span><ul>{itens}</ul></div>'
+            corpo += "</div>"
+    return f'<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"/><style>{CSS}{CSS_PDF1}</style></head><body>{corpo}</body></html>'
 
 
 # ── Relatório "Sua evolução" (Comparativo), no mesmo visual do plano ───────
@@ -426,15 +535,20 @@ def html_evolucao(paciente: dict, a: dict, b: dict, fotos: Optional[list] = None
     corpo += (f'<div class="ref"><div class="h"><span class="nome">Comparativo</span></div><table class="al">'
               f'<tr><td><b>Indicador</b></td><td class="q">{_data_aval(a)}</td><td class="q">{_data_aval(b)}</td><td class="q">Diferença</td></tr>'
               f'{linhas}</table></div>')
-    por = {(f.get("avaliacao_id"), f.get("pose")): f.get("data_url") for f in (fotos or [])}
-    if any(por.get((x["id"], pose)) for x in (a, b) for pose in ("frente", "lado", "costas")):
-        celulas = ""
-        for pose, rot in (("frente", "Frente"), ("lado", "Lado"), ("costas", "Costas")):
-            for x in (a, b):
-                url = por.get((x["id"], pose))
-                img = f'<img src="{url}" style="width:100%;border-radius:2mm"/>' if url else '<div style="height:30mm;background:#f2f2f2;border-radius:2mm"></div>'
-                celulas += (f'<td style="width:16.6%;padding:1mm;vertical-align:top;text-align:center;font-size:7.5pt;color:#666">'
-                            f"{img}{rot} · {_data_aval(x)}</td>")
-        corpo += f'<div class="ref" style="padding:3mm"><div class="nome" style="margin-bottom:2mm">FOTOS</div><table style="width:100%"><tr>{celulas}</tr></table></div>'
+    # 4 posições; a foto antiga "lado" conta como lado direito
+    por = {(f.get("avaliacao_id"), "lado_direito" if f.get("pose") == "lado" else f.get("pose")): f.get("data_url") for f in (fotos or [])}
+    poses = (("frente", "Frente"), ("costas", "Costas"), ("lado_direito", "Lado dir."), ("lado_esquerdo", "Lado esq."))
+    if any(por.get((x["id"], pose)) for x in (a, b) for pose, _ in poses):
+        linhas_fotos = ""
+        for par in (poses[:2], poses[2:]):
+            celulas = ""
+            for pose, rot in par:
+                for x in (a, b):
+                    url = por.get((x["id"], pose))
+                    img = f'<img src="{url}" style="width:100%;border-radius:2mm"/>' if url else '<div style="height:30mm;background:#f2f2f2;border-radius:2mm"></div>'
+                    celulas += (f'<td style="width:25%;padding:1mm;vertical-align:top;text-align:center;font-size:7.5pt;color:#666">'
+                                f"{img}{rot} · {_data_aval(x)}</td>")
+            linhas_fotos += f"<tr>{celulas}</tr>"
+        corpo += f'<div class="ref" style="padding:3mm"><div class="nome" style="margin-bottom:2mm">FOTOS</div><table style="width:100%">{linhas_fotos}</table></div>'
     corpo += '<p style="margin-top:6mm;font-size:9.5pt;color:#444">Continue firme no plano. Qualquer dúvida, é só chamar no WhatsApp.</p>'
     return f'<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"/><style>{CSS}</style></head><body>{corpo}</body></html>'

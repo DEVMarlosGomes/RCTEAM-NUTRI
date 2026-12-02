@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { POSES_FOTO as POSES, porPose } from "@/lib/fotos";
 import { Camera, ChevronDown, Loader2, Plus, Save, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
@@ -22,7 +23,6 @@ export const DOBRAS = [
   ["peitoral", "Peitoral"], ["axilar", "Axilar média"], ["tricipital", "Tricipital"], ["subescapular", "Subescapular"],
   ["abdominal", "Abdominal"], ["suprailiaca", "Suprailíaca"], ["coxa", "Coxa"], ["bicipital", "Bicipital"], ["panturrilha", "Panturrilha"],
 ];
-const POSES = [["frente", "Frente"], ["lado", "Lado"], ["costas", "Costas"]];
 const MUSCULARES = new Set(["braco_relaxado", "braco_contraido", "antebraco", "coxa", "coxa_proximal", "panturrilha", "torax", "ombro"]);
 const CENTRAIS = new Set(["cintura", "abdomen", "quadril"]);
 const nf1 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
@@ -102,7 +102,7 @@ async function comprimir(file, max = 1280) {
 function Fotos({ pid, avaliacaoId, pendentes, setPendentes, avaliacoes, fotos, recarregarFotos }) {
   const [comparar, setComparar] = useState("");
   const inputs = useRef({});
-  const daAval = (eid) => Object.fromEntries((fotos || []).filter((f) => f.avaliacao_id === eid).map((f) => [f.pose, f]));
+  const daAval = (eid) => porPose((fotos || []).filter((f) => f.avaliacao_id === eid));
   const atuais = { ...(avaliacaoId ? daAval(avaliacaoId) : {}), ...Object.fromEntries(Object.entries(pendentes).map(([k, v]) => [k, { data_url: v, pendente: true }])) };
   const outras = avaliacoes.filter((a) => a.id !== avaliacaoId && (fotos || []).some((f) => f.avaliacao_id === a.id));
   const deOutra = comparar ? daAval(comparar) : null;
@@ -136,7 +136,7 @@ function Fotos({ pid, avaliacaoId, pendentes, setPendentes, avaliacoes, fotos, r
           </select>
         </label>
       )}
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {POSES.map(([pose, rotulo]) => (
           <div key={pose} className="space-y-2">
             <div className="text-[11px] uppercase tracking-[0.12em] text-gray-500">{rotulo}</div>

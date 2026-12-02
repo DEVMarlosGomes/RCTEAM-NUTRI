@@ -201,6 +201,18 @@ export default function PrevisaoMacros({ d, reload, onIrGasto, onIrPrescricao })
     if (irPrescricao && (await salvar({ ptnGkg: pg, choGkg: cg, nome: modelo.nome }))) onIrPrescricao?.();
   };
 
+  // cic1: "Aplicar metas desta fase" — as % de CHO/PTN da fase sobre as calorias da dieta; a gordura completa
+  const aplicarFase = async (fase, i) => {
+    if (!peso || kcal == null) { toast.error("Defina peso e calorias da dieta antes."); return; }
+    const pg = (kcal * Number(fase.ptn)) / 400 / peso;
+    const cg = (kcal * Number(fase.cho)) / 400 / peso;
+    const nome = `Haluch · ${fase.nome || `Fase ${i + 1}`}`;
+    setPtnGkg(pg); setChoGkg(cg); setTextos({}); setModeloNome(nome);
+    if (await salvar({ ptnGkg: pg, choGkg: cg, nome })) {
+      toast.success(`Metas da ${fase.nome || `Fase ${i + 1}`} aplicadas sobre ${fmt(kcal, 0)} kcal${fase.kcal && Math.round(fase.kcal) !== Math.round(kcal) ? ` (a dieta da fase usa ${fmt(fase.kcal, 0)} kcal)` : ""}.`);
+    }
+  };
+
   if (kcal == null && !peso) {
     return (
       <div className="evo-card p-8 text-center text-sm text-gray-400" data-testid="macros-sem-meta">
@@ -213,7 +225,7 @@ export default function PrevisaoMacros({ d, reload, onIrGasto, onIrPrescricao })
   return (
     <div className="space-y-4" data-testid="previsao-macros">
       <ModelosMacros peso={peso} meta={num(meta.kcal_final)} get={num(meta.get_base)} objetivoPaciente={patient.objetivo} fase={patient.fase_treino} onAplicar={aplicarModelo} onIrGasto={onIrGasto} />
-      <CicloCarbo d={d} peso={peso} meta={num(meta.kcal_final)} reload={reload} onIrPrescricao={onIrPrescricao} />
+      <CicloCarbo d={d} peso={peso} meta={num(meta.kcal_final)} reload={reload} onIrPrescricao={onIrPrescricao} onAplicarFase={aplicarFase} />
       {kcal == null ? (
         <div className="evo-card p-8 text-center text-sm text-gray-400" data-testid="macros-sem-meta">
           Defina a meta calórica em Gasto Energético para usar a previsão e os modelos.

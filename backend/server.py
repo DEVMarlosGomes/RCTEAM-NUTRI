@@ -277,6 +277,7 @@ class ConsultationCreateIn(BaseModel):
     tipo: str = "Inicial"
     status: str = "AGENDADA"
     observacoes: str = ""
+    modalidade: Literal["online", "presencial"] = "online"
 
 class ConsultationUpdateIn(BaseModel):
     date: Optional[str] = None
@@ -284,6 +285,7 @@ class ConsultationUpdateIn(BaseModel):
     tipo: Optional[str] = None
     status: Optional[str] = None
     observacoes: Optional[str] = None
+    modalidade: Optional[Literal["online", "presencial"]] = None
 
 class EvaluationIn(BaseModel):
     peso: float
@@ -1438,7 +1440,7 @@ async def enviar_formulario(pid: str, payload: EnviarFormularioIn, user=Depends(
 
 
 class FotoPublicaIn(BaseModel):
-    pose: Literal["frente", "lado", "costas"]
+    pose: Literal["frente", "costas", "lado_direito", "lado_esquerdo", "lado"]
     data_url: str
     tipo: Literal["inicial", "retorno"] = "inicial"
 
@@ -1452,7 +1454,7 @@ async def foto_formulario(token: str, payload: FotoPublicaIn):
     grupo = "preconsulta" if payload.tipo == "inicial" else f"retorno-{iso(now_utc())[:10]}"
     doc = {"id": str(uuid.uuid4()), "paciente_id": p["id"], "avaliacao_id": grupo, "pose": payload.pose,
            "data_url": payload.data_url, "enviado_em": iso(now_utc()), "origem": "formulario"}
-    await db.avaliacao_fotos.delete_many({"paciente_id": p["id"], "avaliacao_id": grupo, "pose": payload.pose})
+    await db.avaliacao_fotos.delete_many({"paciente_id": p["id"], "avaliacao_id": grupo, "pose": {"$in": _poses_iguais(payload.pose)}})
     await db.avaliacao_fotos.insert_one(dict(doc))
     return {"id": doc["id"], "pose": payload.pose}
 
@@ -1858,17 +1860,81 @@ async def _horarios_livres(nid: str, dias: int = 14) -> list:
             folga = 30 if r.get("modalidade") == "presencial" else 0
             ocupados.append((ini - timedelta(minutes=folga), ini + timedelta(minutes=60 + folga)))
     hoje = agora.astimezone(TZ_BR).date()
+    bloqueios = await db.agenda_bloqueios.find({"nutricionista_id": nid}, {"_id": 0}).to_list(200)
     out = []
     for d in range(1, dias + 1):
         dia = hoje + timedelta(days=d)
         if dia.weekday() == 6:
             continue
+        for b in bloqueios:
+            for ini_b, fim_b in _intervalos_do_bloqueio(b, dia):
+                folga = 30 if b.get("tipo") == "aula_presencial" else 0
+                ocupados.append((ini_b - timedelta(minutes=folga), fim_b + timedelta(minutes=folga)))
         for h in _HORAS_AGENDA:
             ini = datetime(dia.year, dia.month, dia.day, h, 0, tzinfo=TZ_BR)
             fim = ini + timedelta(minutes=60)
             livre = not any(a < fim and ini < b for a, b in ocupados)
             out.append({"datetime": ini.isoformat(), "data": dia.isoformat(), "hora": f"{h:02d}:00", "livre": livre})
     return out
+
+
+def _hm(v: str) -> tuple:
+    h, m = (str(v or "00:00") + ":00").split(":")[:2]
+    return int(h), int(m)
+
+
+def _intervalos_do_bloqueio(b: dict, dia: date) -> list:
+    """Intervalos (início, fim) do bloqueio neste dia: recorrente por dia da semana ou numa data só."""
+    if b.get("data"):
+        if str(b["data"])[:10] != dia.isoformat():
+            return []
+    elif dia.weekday() not in (b.get("dias_semana") or []):
+        return []
+    if b.get("ate") and dia.isoformat() > str(b["ate"])[:10]:
+        return []
+    hi, mi = _hm(b.get("inicio"))
+    hf, mf = _hm(b.get("fim"))
+    ini = datetime(dia.year, dia.month, dia.day, hi, mi, tzinfo=TZ_BR)
+    fim = datetime(dia.year, dia.month, dia.day, hf, mf, tzinfo=TZ_BR)
+    return [(ini, fim)] if fim > ini else []
+
+
+class BloqueioIn(BaseModel):
+    titulo: str = Field(default="Aula presencial", min_length=2, max_length=80)
+    tipo: Literal["aula_presencial", "outro"] = "aula_presencial"
+    dias_semana: List[int] = []          # 0 = segunda … 6 = domingo (recorrente)
+    data: Optional[str] = None           # ou uma data só
+    inicio: str = Field(pattern=r"^\d{2}:\d{2}$")
+    fim: str = Field(pattern=r"^\d{2}:\d{2}$")
+    local: Optional[str] = Field(default=None, max_length=120)
+    ate: Optional[str] = None            # recorrente até esta data (opcional)
+
+
+@api.get("/agenda/bloqueios")
+async def listar_bloqueios(user=Depends(require_nutritionist)):
+    """Aulas presenciais e outros bloqueios: o link de agendamento não oferece esses horários (aula = 30 min de deslocamento antes e depois)."""
+    return await db.agenda_bloqueios.find({"nutricionista_id": user["id"]}, {"_id": 0}).sort("inicio", 1).to_list(200)
+
+
+@api.post("/agenda/bloqueios", status_code=201)
+async def criar_bloqueio(payload: BloqueioIn, user=Depends(require_nutritionist)):
+    if not payload.data and not [d for d in payload.dias_semana if 0 <= d <= 6]:
+        raise HTTPException(400, "Escolha os dias da semana ou uma data.")
+    if _hm(payload.fim) <= _hm(payload.inicio):
+        raise HTTPException(400, "O fim precisa ser depois do início.")
+    doc = {"id": str(uuid.uuid4()), "nutricionista_id": user["id"], **payload.model_dump(),
+           "dias_semana": sorted({d for d in payload.dias_semana if 0 <= d <= 6}) if not payload.data else [], "criado_em": iso(now_utc())}
+    await db.agenda_bloqueios.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/agenda/bloqueios/{bid}")
+async def apagar_bloqueio(bid: str, user=Depends(require_nutritionist)):
+    r = await db.agenda_bloqueios.delete_one({"id": bid, "nutricionista_id": user["id"]})
+    if not r.deleted_count:
+        raise HTTPException(404, "Bloqueio não encontrado")
+    return {"ok": True}
 
 
 @api.get("/public/agenda/horarios")
@@ -2438,7 +2504,8 @@ async def _avisos_troca_fase(agora: datetime) -> int:
 async def rodar_followups(agora: Optional[datetime] = None) -> dict:
     agora = agora or now_utc()
     return {"leads": await _followup_leads(agora), "consultas": await _lembretes_consulta(agora), "renovacao": await _avisos_renovacao(agora),
-            "troca_fase": await _avisos_troca_fase(agora)}
+            "troca_fase": await _avisos_troca_fase(agora), "feedback": await _lembretes_feedback(agora),
+            "funil": await _crm_sincronizar()}
 
 
 async def followups_se_for_hora():
@@ -2674,6 +2741,1196 @@ async def alimentos_ia_aprovar(payload: AlimentosIaAprovarIn, user=Depends(requi
     return {"incluidos": feitos, "pulados": pulados}
 
 
+# ── Histórico de ajustes da dieta (2ª etapa · hist1) ────────────────────────
+# Cada "Salvar plano" com mudança pode virar um AJUSTE versionado (v1, v2…): o que mudou (calculado comparando com a
+# versão anterior), motivos, observação interna (só o nutricionista vê), recado ao aluno e dados do momento.
+# O aluno vê só o que mudou e o recado. Restaurar cria uma versão nova igual à antiga: nada é apagado.
+MOTIVOS_AJUSTE = ["Primeira consulta", "Estagnou o peso", "Fome", "Rotina mudou", "Treino mudou", "Exame", "Preferência",
+                  "Início de fase", "Ciclo de carbo", "Restaurado"]
+
+
+def _nome_curto(nome: Optional[str]) -> str:
+    """'Arroz, branco, cozido' → 'arroz branco cozido' (para o resumo do que mudou)."""
+    n = re.sub(r"\s*\([^)]*\)", "", str(nome or "")).replace(",", "")
+    return re.sub(r"\s+", " ", n).strip().lower()
+
+
+def _fmt_q(item: dict) -> str:
+    g = _coerce_float(item.get("quantidade_g"))
+    unidade = "ml" if (item.get("medida_nome") or "").lower() == "ml" else "g"
+    return f"{round(g) if g is not None else '?'} {unidade}"
+
+
+def _diferencas_plano(antes: Optional[dict], depois: dict) -> list:
+    """Lista legível do que mudou entre dois planos enriquecidos (_enrich_plano)."""
+    if not antes:
+        return [{"campo": "Plano", "de": None, "para": "Plano inicial", "tipo": "inicial"}]
+    out = []
+    ka = _coerce_float((antes.get("totais_dia") or {}).get("energia_kcal")) or 0
+    kd = _coerce_float((depois.get("totais_dia") or {}).get("energia_kcal")) or 0
+    if round(ka) != round(kd):
+        out.append({"campo": "Calorias", "de": f"{round(ka):,}".replace(",", "."), "para": f"{round(kd):,} kcal".replace(",", "."), "tipo": "kcal"})
+    for chave, rot in (("proteinas_g", "Proteína"), ("carboidratos_g", "Carboidrato"), ("lipidios_g", "Gordura")):
+        a = _coerce_float((antes.get("totais_dia") or {}).get(chave)) or 0
+        d = _coerce_float((depois.get("totais_dia") or {}).get(chave)) or 0
+        if abs(a - d) >= 1:
+            out.append({"campo": rot, "de": f"{round(a)}", "para": f"{round(d)} g", "tipo": "macro"})
+    refs_a = {(r.get("nome") or "").strip().lower(): r for r in antes.get("refeicoes") or []}
+    for r in depois.get("refeicoes") or []:
+        nome_ref = (r.get("nome") or "Refeição").strip()
+        ra = refs_a.pop(nome_ref.lower(), None)
+        if ra is None:
+            out.append({"campo": nome_ref, "de": None, "para": "refeição nova", "tipo": "refeicao"})
+            continue
+        ia = [x for x in ra.get("alimentos") or [] if x.get("alimento_id") or x.get("nome")]
+        idp = [x for x in r.get("alimentos") or [] if x.get("alimento_id") or x.get("nome")]
+        chave = lambda x: str(x.get("alimento_id") or _nome_curto(x.get("nome") or x.get("alimento_nome")))  # noqa: E731
+        mapa_a = {chave(x): x for x in ia}
+        mapa_d = {chave(x): x for x in idp}
+        removidos = [x for k, x in mapa_a.items() if k not in mapa_d]
+        novos = [x for k, x in mapa_d.items() if k not in mapa_a]
+        for k, x in mapa_d.items():
+            if k in mapa_a and abs((_coerce_float(mapa_a[k].get("quantidade_g")) or 0) - (_coerce_float(x.get("quantidade_g")) or 0)) >= 1:
+                out.append({"campo": nome_ref, "de": f"{_nome_curto(x.get('alimento_nome') or x.get('nome'))} {_fmt_q(mapa_a[k])}", "para": _fmt_q(x), "tipo": "quantidade"})
+        # troca: um sai e outro entra → "pasta de amendoim → iogurte natural 170 g"
+        while removidos and novos:
+            s, e = removidos.pop(0), novos.pop(0)
+            out.append({"campo": nome_ref, "de": _nome_curto(s.get("alimento_nome") or s.get("nome")), "para": f"{_nome_curto(e.get('alimento_nome') or e.get('nome'))} {_fmt_q(e)}", "tipo": "troca"})
+        for s in removidos:
+            out.append({"campo": nome_ref, "de": _nome_curto(s.get("alimento_nome") or s.get("nome")), "para": "saiu", "tipo": "removido"})
+        for e in novos:
+            out.append({"campo": nome_ref, "de": None, "para": f"+ {_nome_curto(e.get('alimento_nome') or e.get('nome'))} {_fmt_q(e)}", "tipo": "adicionado"})
+    for nome_ref in refs_a:
+        out.append({"campo": refs_a[nome_ref].get("nome") or nome_ref, "de": None, "para": "refeição removida", "tipo": "refeicao"})
+    return out
+
+
+async def _dados_do_momento(p: dict) -> dict:
+    aval = await db.evaluations.find_one({"paciente_id": p["id"]}, {"_id": 0}, sort=[("data_avaliacao", -1), ("created_at", -1)])
+    comp = (aval or {}).get("composicao") or {}
+    sit = ciclos_mod.situacao(p.get("ciclo_carbo"), now_utc().astimezone(TZ_BR).date())
+    fase = {"off": "Off-season", "cutting": "Cutting"}.get(p.get("fase_treino"))
+    return {"peso": (aval or {}).get("peso") or p.get("peso"), "pct_gordura": comp.get("pct_gordura"),
+            "fase": " · ".join(x for x in (fase, (sit or {}).get("texto")) if x) or None,
+            "avaliacao_data": str((aval or {}).get("data_avaliacao") or (aval or {}).get("created_at") or "")[:10] or None}
+
+
+async def _ultimo_ajuste(pid: str, plano_id: Optional[str] = None) -> Optional[dict]:
+    filtro = {"paciente_id": pid, **({"plano_id": plano_id} if plano_id else {})}
+    return await db.plano_ajustes.find_one(filtro, {"_id": 0}, sort=[("versao", -1)])
+
+
+async def _previa_ajuste(p: dict, pmid: str) -> dict:
+    plano = await db.planos_manuais.find_one({"id": pmid, "paciente_id": p["id"]}, {"_id": 0})
+    if not plano:
+        raise HTTPException(404, "Plano não encontrado")
+    depois = await _enrich_plano(plano)
+    ultimo = await _ultimo_ajuste(p["id"], pmid)
+    antes = await _enrich_plano(ultimo["snapshot"]) if ultimo else None
+    geral = await _ultimo_ajuste(p["id"])
+    return {"versao": int((geral or {}).get("versao") or 0) + 1, "versao_anterior": (ultimo or {}).get("versao"),
+            "mudancas": _diferencas_plano(antes, depois), "dados_momento": await _dados_do_momento(p),
+            "kcal_antes": _coerce_float(((antes or {}).get("totais_dia") or {}).get("energia_kcal")),
+            "kcal_depois": _coerce_float((depois.get("totais_dia") or {}).get("energia_kcal")), "motivos": MOTIVOS_AJUSTE}
+
+
+@api.get("/patients/{pid}/planos-manuais/{pmid}/ajustes/previa")
+async def previa_ajuste(pid: str, pmid: str, user=Depends(require_nutritionist)):
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    return await _previa_ajuste(p, pmid)
+
+
+@api.get("/patients/{pid}/planos-manuais/{pmid}/ajustes/referencia")
+async def referencia_ajuste(pid: str, pmid: str, user=Depends(require_nutritionist)):
+    """kcal do dia e de cada refeição na última versão registrada (para a Prescrição mostrar 'antes 2.400 (−200)')."""
+    if not await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}):
+        raise HTTPException(404, "Paciente não encontrado")
+    ultimo = await _ultimo_ajuste(pid, pmid)
+    if not ultimo:
+        return {"versao": None}
+    antes = await _enrich_plano(ultimo["snapshot"])
+    return {"versao": ultimo["versao"], "kcal": _coerce_float((antes.get("totais_dia") or {}).get("energia_kcal")),
+            "refeicoes": {(r.get("nome") or "").strip().lower(): _coerce_float((r.get("totais") or {}).get("energia_kcal")) for r in antes.get("refeicoes") or []}}
+
+
+class AjusteIn(BaseModel):
+    motivos: List[str] = []
+    observacao: Optional[str] = Field(default=None, max_length=2000)
+    recado: Optional[str] = Field(default=None, max_length=1000)
+    publicar: bool = True
+
+
+@api.post("/patients/{pid}/planos-manuais/{pmid}/ajustes", status_code=201)
+async def registrar_ajuste(pid: str, pmid: str, payload: AjusteIn, user=Depends(require_nutritionist)):
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    prev = await _previa_ajuste(p, pmid)
+    plano = await db.planos_manuais.find_one({"id": pmid}, {"_id": 0})
+    agora = iso(now_utc())
+    doc = {"id": str(uuid.uuid4()), "paciente_id": pid, "nutricionista_id": user["id"], "plano_id": pmid, "plano_titulo": plano.get("titulo"),
+           "versao": prev["versao"], "criado_em": agora, "kcal": prev["kcal_depois"], "kcal_antes": prev["kcal_antes"],
+           "mudancas": prev["mudancas"], "motivos": [m for m in payload.motivos if m][:10] or (["Primeira consulta"] if prev["versao"] == 1 else []),
+           "observacao": (payload.observacao or "").strip() or None, "recado": (payload.recado or "").strip() or None,
+           "dados_momento": prev["dados_momento"], "snapshot": plano, "publicado": payload.publicar, "visto_em": None}
+    await db.plano_ajustes.insert_one(dict(doc))
+    if payload.publicar and prev["versao"] > 1:
+        pu = await db.users.find_one({"role": "patient", "patient_id": pid}, {"_id": 0, "id": 1})
+        await db.patient_messages.insert_one({"id": str(uuid.uuid4()), "session_id": f"patient-{pu['id']}" if pu else f"patient-pending-{pid}",
+                                              "patient_id": pid, "role": "assistant", "kind": "plano_atualizado",
+                                              "content": f"Seu plano foi atualizado (v{prev['versao']}). Veja o que mudou na aba Hoje.", "created_at": agora})
+    return {k: v for k, v in doc.items() if k not in ("_id", "snapshot")}
+
+
+def _ajuste_publico(a: dict) -> dict:
+    """O que o aluno vê: só o que mudou e o recado (nunca motivo nem observação interna)."""
+    return {"id": a["id"], "versao": a["versao"], "criado_em": a["criado_em"], "mudancas": a.get("mudancas") or [], "recado": a.get("recado")}
+
+
+@api.get("/patients/{pid}/ajustes")
+async def listar_ajustes(pid: str, motivo: Optional[str] = None, user=Depends(require_nutritionist)):
+    if not await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}):
+        raise HTTPException(404, "Paciente não encontrado")
+    filtro = {"paciente_id": pid, **({"motivos": motivo} if motivo else {})}
+    return await db.plano_ajustes.find(filtro, {"_id": 0, "snapshot": 0}).sort("versao", -1).to_list(200)
+
+
+@api.get("/patients/{pid}/ajustes/comparar")
+async def comparar_ajustes(pid: str, a: int, b: int, user=Depends(require_nutritionist)):
+    if not await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}):
+        raise HTTPException(404, "Paciente não encontrado")
+    va = await db.plano_ajustes.find_one({"paciente_id": pid, "versao": a}, {"_id": 0})
+    vb = await db.plano_ajustes.find_one({"paciente_id": pid, "versao": b}, {"_id": 0})
+    if not va or not vb:
+        raise HTTPException(404, "Versão não encontrada")
+    pa, pb = await _enrich_plano(va["snapshot"]), await _enrich_plano(vb["snapshot"])
+    linhas = []
+    for chave, rot, un in (("energia_kcal", "Calorias", ""), ("proteinas_g", "Proteína", " g"), ("carboidratos_g", "Carboidrato", " g"), ("lipidios_g", "Gordura", " g")):
+        x = _coerce_float((pa.get("totais_dia") or {}).get(chave)) or 0
+        y = _coerce_float((pb.get("totais_dia") or {}).get(chave)) or 0
+        linhas.append({"campo": rot, "a": f"{round(x):,}{un}".replace(",", "."), "b": f"{round(y):,}{un}".replace(",", "."), "mudou": round(x) != round(y)})
+    for m in _diferencas_plano(pa, pb):
+        if m["tipo"] in ("quantidade", "troca", "removido", "adicionado", "refeicao"):
+            linhas.append({"campo": m["campo"], "a": m["de"] or "—", "b": m["para"], "mudou": True})
+    return {"a": {k: v for k, v in va.items() if k != "snapshot"}, "b": {k: v for k, v in vb.items() if k != "snapshot"}, "linhas": linhas}
+
+
+@api.post("/patients/{pid}/ajustes/{versao}/restaurar", status_code=201)
+async def restaurar_ajuste(pid: str, versao: int, user=Depends(require_nutritionist)):
+    """Restaurar cria uma versão nova igual à antiga (nada é apagado)."""
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0})
+    v = await db.plano_ajustes.find_one({"paciente_id": pid, "versao": versao}, {"_id": 0})
+    if not p or not v:
+        raise HTTPException(404, "Versão não encontrada")
+    snap = dict(v["snapshot"])
+    pmid = snap.get("id")
+    campos = {k: val for k, val in snap.items() if k not in ("_id", "id", "paciente_id", "nutricionista_id", "versao", "criado_em", "ordem")}
+    if await db.planos_manuais.find_one({"id": pmid, "paciente_id": pid}):
+        await db.planos_manuais.update_one({"id": pmid}, {"$set": {**campos, "atualizado_em": iso(now_utc())}})
+    else:
+        pmid = str(uuid.uuid4())
+        await db.planos_manuais.insert_one({**campos, "id": pmid, "paciente_id": pid, "nutricionista_id": user["id"], "versao": 1,
+                                            "criado_em": iso(now_utc()), "atualizado_em": iso(now_utc())})
+    await _sincronizar_lembretes_refeicao(pid)
+    return await registrar_ajuste(pid, pmid, AjusteIn(motivos=["Restaurado"], observacao=f"Restaurada a v{versao}", publicar=True), user)
+
+
+@api.get("/patient/plano/novidades")
+async def novidades_do_plano(user=Depends(require_patient)):
+    """Última versão publicada que o aluno ainda não viu (aba Hoje: 'Seu plano foi atualizado · Ver o que mudou')."""
+    a = await db.plano_ajustes.find_one({"paciente_id": user.get("patient_id"), "publicado": True, "versao": {"$gt": 1}}, {"_id": 0, "snapshot": 0}, sort=[("versao", -1)])
+    if not a:
+        return {"novidade": None, "ultima": None}
+    return {"novidade": _ajuste_publico(a) if not a.get("visto_em") else None, "ultima": _ajuste_publico(a)}
+
+
+@api.post("/patient/plano/novidades/{aid}/entendi")
+async def entendi_novidade(aid: str, user=Depends(require_patient)):
+    await db.plano_ajustes.update_one({"id": aid, "paciente_id": user.get("patient_id")}, {"$set": {"visto_em": iso(now_utc())}})
+    return {"ok": True}
+
+
+# ── CRM por serviço (2ª etapa · crm1): serviço contratado, funil de clientes, renovações, números do mês ──
+import crm as crm_mod  # noqa: E402
+
+
+async def _avisar_no_app(pid: str, texto: str, kind: str) -> None:
+    """Mensagem que aparece na área do aluno (Assistente / avisos)."""
+    pu = await db.users.find_one({"role": "patient", "patient_id": pid}, {"_id": 0, "id": 1})
+    await db.patient_messages.insert_one({"id": str(uuid.uuid4()), "session_id": f"patient-{pu['id']}" if pu else f"patient-pending-{pid}",
+                                          "patient_id": pid, "role": "assistant", "kind": kind, "content": texto, "created_at": iso(now_utc())})
+
+
+async def _crm_contexto(nid: str, pacientes: list) -> dict:
+    """Dados de apoio do funil por paciente: pago, avaliado, renovou, próxima consulta, feedback pendente, aderência."""
+    pids = [p["id"] for p in pacientes]
+    ctx = {pid: {"pago": False, "avaliado": False, "renovou_em": None, "proxima_consulta": None, "feedback_pendente": False,
+                 "aderencia": None, "pagamentos": []} for pid in pids}
+    agora = now_utc()
+    async for pg in db.pagamentos.find({"paciente_id": {"$in": pids}}, {"_id": 0, "paciente_id": 1, "data_pagamento": 1, "vencimento_anterior": 1, "novo_vencimento": 1}):
+        c = ctx.get(pg["paciente_id"])
+        if c is not None:
+            c["pago"] = True
+            c["pagamentos"].append(pg)
+    async for r in db.reservas.find({"paciente_id": {"$in": pids}, "status": {"$in": ["paga", "confirmada", "PAGA", "CONFIRMADA"]}}, {"_id": 0, "paciente_id": 1}):
+        if r.get("paciente_id") in ctx:
+            ctx[r["paciente_id"]]["pago"] = True
+    async for c in db.consultations.find({"paciente_id": {"$in": pids}, "status": {"$nin": ["CANCELADA", "CANCELADO"]}},
+                                         {"_id": 0, "paciente_id": 1, "data_hora": 1, "paga": 1}):
+        x = ctx.get(c.get("paciente_id"))
+        if x is None:
+            continue
+        if c.get("paga") is True:
+            x["pago"] = True
+        d = _dt(c.get("data_hora"))
+        if d and d >= agora:
+            dl = d.astimezone(TZ_BR).date()
+            if x["proxima_consulta"] is None or dl < x["proxima_consulta"]:
+                x["proxima_consulta"] = dl
+    async for e in db.evaluations.find({"paciente_id": {"$in": pids}}, {"_id": 0, "paciente_id": 1}):
+        if e.get("paciente_id") in ctx:
+            ctx[e["paciente_id"]]["avaliado"] = True
+    async for f in db.feedbacks.find({"paciente_id": {"$in": pids}}, {"_id": 0, "paciente_id": 1, "respondido_em": 1, "aderencia": 1, "criado_em": 1}).sort("criado_em", -1):
+        x = ctx.get(f.get("paciente_id"))
+        if x is None:
+            continue
+        if not f.get("respondido_em"):
+            x["feedback_pendente"] = True
+        if f.get("aderencia") is not None:
+            x.setdefault("_ad", []).append(float(f["aderencia"]))
+    for p in pacientes:
+        x = ctx[p["id"]]
+        a = p.get("assinatura") or {}
+        if a.get("ultimo_pagamento") or a.get("pago") or (p.get("servico") or {}).get("pago"):
+            x["pago"] = True
+        x["renovou_em"] = crm_mod.renovou_em(x["pagamentos"])
+        ads = (x.pop("_ad", None) or [])[:8]
+        x["aderencia"] = round(sum(ads) / len(ads)) if ads else None
+        crm = p.get("crm") or {}
+        x["etapa_atual"] = crm.get("etapa")
+        x["etapa_desde"] = crm_mod._data(crm.get("desde"))
+    return ctx
+
+
+async def _crm_linhas(nid: str, registrar: bool = True) -> list:
+    """Uma linha por paciente com etapa do funil, serviço, vencimento e próxima ação. Registra as mudanças automáticas."""
+    pacientes = await db.patients.find({"nutricionista_id": nid}, {"_id": 0, "lead_token": 0, "fotos": 0, "comprovante": 0}).to_list(3000)
+    ctx = await _crm_contexto(nid, pacientes)
+    hoje = now_utc().astimezone(TZ_BR).date()
+    agora = iso(now_utc())
+    linhas = []
+    for p in pacientes:
+        c = ctx[p["id"]]
+        etapa = crm_mod.etapa_do_cliente(p, c, hoje)
+        if registrar and etapa != c["etapa_atual"]:
+            upd = {"crm.etapa": etapa, "crm.desde": hoje.isoformat()}
+            if etapa == "acompanhamento" and p.get("status_funil") == "PLANO_ENTREGUE":
+                upd["status_funil"] = "EM_ACOMPANHAMENTO"
+            await db.patients.update_one({"id": p["id"]}, {"$set": upd})
+            # primeira vez que o funil vê o paciente: só registra, sem aviso de "movido sozinho"
+            if c["etapa_atual"]:
+                await db.crm_eventos.insert_one({"id": str(uuid.uuid4()), "nutricionista_id": nid, "paciente_id": p["id"], "nome": p.get("nome"),
+                                                 "de": c["etapa_atual"], "para": etapa, "automatico": True, "criado_em": agora,
+                                                 "texto": f"{_primeiro_nome(p)} {crm_mod.TEXTO_MOVIMENTO.get(etapa, 'mudou de etapa')}"})
+            c["etapa_desde"] = hoje
+        tipo = crm_mod.servico_de(p)
+        dias = crm_mod.dias_para_vencer(p, hoje)
+        linhas.append({"id": p["id"], "nome": p.get("nome"), "telefone": p.get("telefone"), "status_funil": p.get("status_funil"),
+                       "etapa": etapa, "etapa_rotulo": crm_mod.ROTULO_ETAPA[etapa], "desde": (c["etapa_desde"] or hoje).isoformat(),
+                       "servico": tipo, "servico_nome": crm_mod.SERVICOS[tipo]["nome"] if tipo else None,
+                       "plano": (p.get("assinatura") or {}).get("plano"), "vence_em": dias, "vencimento": (p.get("assinatura") or {}).get("vencimento"),
+                       "proxima_acao": crm_mod.proxima_acao(p, etapa, c, hoje), "aderencia": c["aderencia"],
+                       "feedback_pendente": c["feedback_pendente"], "dia_feedback": (p.get("servico") or {}).get("dia_feedback"),
+                       "_p": p})
+    return linhas
+
+
+def _sem_p(linha: dict) -> dict:
+    return {k: v for k, v in linha.items() if k != "_p"}
+
+
+@api.get("/crm/config")
+async def crm_config(user=Depends(require_nutritionist)):
+    return {"servicos": crm_mod.SERVICOS, "modulos": crm_mod.MODULOS, "nomes_gold": crm_mod.NOMES_GOLD,
+            "etapas": [{"chave": k, "rotulo": r, "arrastavel": k in crm_mod.STATUS_DA_ETAPA} for k, r in crm_mod.ETAPAS],
+            "dias_semana": crm_mod.DIAS_SEMANA}
+
+
+class ServicoIn(BaseModel):
+    tipo: Literal["nutricao", "gold", "treino"]
+    nome_gold: Optional[str] = None
+    inicio: Optional[str] = None
+    fim: Optional[str] = None
+    valor: Optional[float] = Field(default=None, ge=0)
+    pago: bool = False
+    dia_feedback: Optional[int] = Field(default=None, ge=0, le=6)
+    meta_treinos: Optional[int] = Field(default=None, ge=0, le=14)
+    modulos: Optional[List[str]] = None
+
+
+@api.put("/patients/{pid}/servico")
+async def salvar_servico(pid: str, payload: ServicoIn, user=Depends(require_nutritionist)):
+    """Serviço contratado: define o plano (nome, duração, início e fim), o pagamento, o dia do feedback e os módulos."""
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    s = crm_mod.SERVICOS[payload.tipo]
+    try:
+        inicio = date.fromisoformat(payload.inicio[:10]) if payload.inicio else now_utc().astimezone(TZ_BR).date()
+        fim = date.fromisoformat(payload.fim[:10]) if payload.fim else inicio + timedelta(days=s["dias"])
+    except ValueError:
+        raise HTTPException(400, "Data inválida. Use AAAA-MM-DD.")
+    if fim <= inicio:
+        raise HTTPException(400, "O fim precisa ser depois do início.")
+    modulos = None
+    if payload.modulos is not None:
+        modulos = [m for m in payload.modulos if m in crm_mod.MODULOS]
+        if sorted(modulos) == sorted(s["modulos"]):
+            modulos = None  # igual ao padrão do serviço: volta a ligar sozinho
+    anterior = p.get("assinatura") or {}
+    plano = crm_mod.nome_plano(payload.tipo, payload.nome_gold)
+    servico = {"tipo": payload.tipo, "plano_nome": plano, "pago": payload.pago, "dia_feedback": payload.dia_feedback, "meta_treinos": payload.meta_treinos or None,
+               "atualizado_em": iso(now_utc()), **({"modulos": modulos} if modulos is not None else {})}
+    assinatura = {**anterior, "plano": plano, "duracao_meses": 3 if s["dias"] == 90 else 2, "duracao_dias": s["dias"],
+                  "inicio": inicio.isoformat(), "vencimento": fim.isoformat(), "ativo": True, "pago": payload.pago,
+                  "valor": round(payload.valor, 2) if payload.valor is not None else anterior.get("valor", 0), "atualizado_em": iso(now_utc())}
+    await db.patients.update_one({"id": pid}, {"$set": {"servico": servico, "assinatura": assinatura}})
+    return {"servico": {**servico, "modulos": crm_mod.modulos_de({**p, "servico": servico}), "rotulo_plano": crm_mod.rotulo_plano(payload.tipo, payload.nome_gold)},
+            "assinatura": assinatura}
+
+
+@api.get("/crm/funil")
+async def crm_funil(servico: Optional[str] = None, user=Depends(require_nutritionist)):
+    linhas = await _crm_linhas(user["id"])
+    todas = [_sem_p(x) for x in linhas]
+    contagem = {k: sum(1 for x in todas if x["servico"] == k) for k in crm_mod.SERVICOS}
+    if servico in crm_mod.SERVICOS:
+        todas = [x for x in todas if x["servico"] == servico]
+    hoje = now_utc().astimezone(TZ_BR).date()
+    colunas = []
+    for chave, rotulo in crm_mod.ETAPAS:
+        cards = [x for x in todas if x["etapa"] == chave]
+        if chave in ("renovou", "encerrado"):
+            # só os últimos 30 dias nas colunas finais
+            cards = [x for x in cards if (hoje - date.fromisoformat(x["desde"])).days <= 30]
+        cards.sort(key=lambda x: (x["vence_em"] if x["vence_em"] is not None else 9999, (x["nome"] or "").lower()))
+        colunas.append({"chave": chave, "rotulo": rotulo, "arrastavel": chave in crm_mod.STATUS_DA_ETAPA, "cards": cards})
+    desde = (now_utc() - timedelta(days=7)).isoformat()
+    eventos = await db.crm_eventos.find({"nutricionista_id": user["id"], "automatico": True, "criado_em": {"$gte": desde}}, {"_id": 0}).sort("criado_em", -1).to_list(12)
+    return {"colunas": colunas, "contagem": contagem, "total": len(linhas), "eventos": eventos}
+
+
+class MoverIn(BaseModel):
+    paciente_id: str
+    etapa: str
+
+
+@api.post("/crm/funil/mover")
+async def crm_mover(payload: MoverIn, user=Depends(require_nutritionist)):
+    status = crm_mod.STATUS_DA_ETAPA.get(payload.etapa)
+    if not status:
+        raise HTTPException(400, "Essa etapa anda sozinha (pagamento ou vencimento). Registre o pagamento em Pagamentos.")
+    p = await db.patients.find_one({"id": payload.paciente_id, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    hoje = now_utc().astimezone(TZ_BR).date().isoformat()
+    await db.patients.update_one({"id": p["id"]}, {"$set": {"status_funil": status, "crm.etapa": payload.etapa, "crm.desde": hoje, "updated_at": iso(now_utc())}})
+    await db.crm_eventos.insert_one({"id": str(uuid.uuid4()), "nutricionista_id": user["id"], "paciente_id": p["id"], "nome": p.get("nome"),
+                                     "de": (p.get("crm") or {}).get("etapa"), "para": payload.etapa, "automatico": False, "criado_em": iso(now_utc())})
+    return {"ok": True}
+
+
+@api.get("/crm/renovacoes")
+async def crm_renovacoes(user=Depends(require_nutritionist)):
+    """Quem vence nos próximos 15 dias (ou venceu há pouco), com resultado, aderência e a mensagem de renovação pronta."""
+    linhas = [x for x in await _crm_linhas(user["id"]) if x["etapa"] == "renovacao"]
+    ids = [x["id"] for x in linhas]
+    avals = {}
+    async for e in db.evaluations.find({"paciente_id": {"$in": ids}}, {"_id": 0, "paciente_id": 1, "peso": 1, "data_avaliacao": 1, "created_at": 1}):
+        avals.setdefault(e["paciente_id"], []).append(e)
+    out = []
+    for x in sorted(linhas, key=lambda r: r["vence_em"] if r["vence_em"] is not None else 0):
+        res = crm_mod.resultado_peso(avals.get(x["id"], []))
+        p = x["_p"]
+        out.append({**_sem_p(x), "resultado": res,
+                    "mensagem": crm_mod.mensagem_renovacao(p, x["servico"], x["vence_em"], res, x["aderencia"]),
+                    "mensagem_gold": crm_mod.mensagem_renovacao(p, x["servico"], x["vence_em"], res, x["aderencia"], sugerir_gold=True) if x["servico"] != "gold" else None,
+                    "ultimo_envio": ((p.get("crm") or {}).get("renovacao_enviada") or {}).get(str(x["vencimento"])[:10])})
+    return out
+
+
+class RenovacaoEnvioIn(BaseModel):
+    canal: Literal["app", "whatsapp"]
+    texto: str = Field(min_length=5, max_length=1500)
+
+
+@api.post("/crm/renovacoes/{pid}/enviar")
+async def crm_enviar_renovacao(pid: str, payload: RenovacaoEnvioIn, user=Depends(require_nutritionist)):
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    status = "enviada"
+    if payload.canal == "app":
+        await _avisar_no_app(pid, payload.texto, "renovacao")
+    else:
+        r = await whatsapp_enviar(p, payload.texto, "renovacao")
+        status = r.get("status")
+    venc = str((p.get("assinatura") or {}).get("vencimento") or "")[:10]
+    await db.patients.update_one({"id": pid}, {"$set": {f"crm.renovacao_enviada.{venc}": {"canal": payload.canal, "em": iso(now_utc()), "status": status}}})
+    return {"ok": True, "status": status}
+
+
+@api.get("/crm/numeros")
+async def crm_numeros(user=Depends(require_nutritionist)):
+    """Números do mês: clientes ativos por serviço, renovações previstas × feitas, taxa de renovação (3 meses), feedbacks sem resposta."""
+    linhas = await _crm_linhas(user["id"])
+    hoje = now_utc().astimezone(TZ_BR).date()
+    ativos = [x for x in linhas if x["etapa"] in ("formulario", "avaliacao", "plano_entregue", "acompanhamento", "renovacao", "renovou", "pago")
+              and (x["vence_em"] is None or x["vence_em"] >= -crm_mod.JANELA_RENOVACAO) and x["servico"]]
+    por_servico = {k: sum(1 for x in ativos if x["servico"] == k) for k in crm_mod.SERVICOS}
+    ini_mes = hoje.replace(day=1)
+
+    def janela(meses_atras: int):
+        a = ini_mes
+        for _ in range(meses_atras):
+            a = (a - timedelta(days=1)).replace(day=1)
+        return a
+
+    ids = [x["id"] for x in linhas]
+    renovacoes = [pg async for pg in db.pagamentos.find({"paciente_id": {"$in": ids}, "vencimento_anterior": {"$ne": None}},
+                                                       {"_id": 0, "paciente_id": 1, "vencimento_anterior": 1})]
+
+    def renov(de: date, ate: date):
+        """Previstas: planos que venciam no período; feitas: destes, os que pagaram a renovação."""
+        feitos = {pg["paciente_id"] for pg in renovacoes if de.isoformat() <= str(pg["vencimento_anterior"])[:10] < ate.isoformat()}
+        previstas = set(feitos)
+        for x in linhas:
+            v = crm_mod._data((x["_p"].get("assinatura") or {}).get("vencimento"))
+            if v and de <= v < ate and (x["_p"].get("assinatura") or {}).get("ativo") is not False:
+                previstas.add(x["id"])
+        return len(previstas), len(feitos)
+
+    fim_mes = (ini_mes + timedelta(days=32)).replace(day=1)
+    prev_mes, feitas_mes = renov(ini_mes, fim_mes)
+    prev_3, feitas_3 = renov(janela(3), ini_mes)
+    sem_resposta = await db.feedbacks.count_documents({"nutricionista_id": user["id"], "respondido_em": None})
+    return {"ativos": len(ativos), "por_servico": por_servico,
+            "renovacoes_mes": {"previstas": prev_mes, "feitas": feitas_mes},
+            "taxa_renovacao": round(100 * feitas_3 / prev_3) if prev_3 else None, "renovacoes_3m": {"previstas": prev_3, "feitas": feitas_3},
+            "feedbacks_sem_resposta": sem_resposta,
+            "rotulos": {k: v["nome"] for k, v in crm_mod.SERVICOS.items()}}
+
+
+async def _crm_sincronizar() -> int:
+    """Anda os cards do funil de clientes sozinho (pagamento, formulário, vencimento) mesmo sem ninguém abrir a tela."""
+    for nid in await db.patients.distinct("nutricionista_id"):
+        if nid:
+            await _crm_linhas(nid)
+    return 0  # os movimentos ficam em crm_eventos; não conta como envio no log dos follow-ups
+
+
+async def _lembretes_feedback(agora: datetime) -> int:
+    """Feedback semanal: lembrete na véspera e no dia (uma vez cada), a partir das 9 h."""
+    local_ = agora.astimezone(TZ_BR)
+    if local_.hour < 9:
+        return 0
+    hoje = local_.date()
+    feitos = 0
+    async for p in db.patients.find({"servico.dia_feedback": {"$ne": None}, "status_funil": {"$in": ["PLANO_ENTREGUE", "EM_ACOMPANHAMENTO"]}}, {"_id": 0}):
+        quando = crm_mod.lembrete_feedback((p.get("servico") or {}).get("dia_feedback"), hoje)
+        chave = f"{hoje.isoformat()}_{quando}"
+        if not quando or (p.get("feedback_lembretes") or {}).get(chave):
+            continue
+        if crm_mod.dias_para_vencer(p, hoje) is not None and crm_mod.dias_para_vencer(p, hoje) < 0:
+            continue
+        nome = _primeiro_nome(p)
+        texto = (f"Oi, {nome}! Amanhã é dia do seu feedback semanal. Separe o peso da manhã e as fotos." if quando == "vespera"
+                 else f"Oi, {nome}! Hoje é dia do feedback semanal. Leva 3 minutos: abra o app e toque em Feedback.")
+        await _avisar_no_app(p["id"], texto, "lembrete_feedback")
+        await whatsapp_enviar(p, texto, "lembrete")
+        await db.patients.update_one({"id": p["id"]}, {"$set": {f"feedback_lembretes.{chave}": iso(agora)}})
+        feitos += 1
+    return feitos
+
+
+# ── Minhas avaliações (2ª etapa · ava1): o Rogério publica; o aluno vê histórico, gráfico, comparação e fotos ──
+class PublicarAvaliacaoIn(BaseModel):
+    publicar: bool = True
+    comentario: Optional[str] = Field(default=None, max_length=1500)
+
+
+@api.post("/patients/{pid}/evaluations/{eid}/publicar")
+async def publicar_avaliacao(pid: str, eid: str, payload: PublicarAvaliacaoIn, user=Depends(require_nutritionist)):
+    """"Publicar para o aluno": só depois disso a avaliação aparece no app; o aluno recebe a notificação."""
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    ev = await db.evaluations.find_one({"id": eid, "paciente_id": pid}, {"_id": 0})
+    if not ev:
+        raise HTTPException(404, "Avaliação não encontrada")
+    upd = {"comentario": (payload.comentario or "").strip() or None, "publicada": payload.publicar}
+    if payload.publicar and not ev.get("publicada"):
+        upd["publicada_em"] = iso(now_utc())
+    await db.evaluations.update_one({"id": eid}, {"$set": upd})
+    if payload.publicar and not ev.get("publicada"):
+        todas = await db.evaluations.find({"paciente_id": pid}, {"_id": 0, "id": 1, "data_avaliacao": 1, "created_at": 1}).to_list(None)
+        todas.sort(key=lambda e: str(e.get("data_avaliacao") or e.get("created_at") or ""))
+        n = next((i + 1 for i, e in enumerate(todas) if e["id"] == eid), len(todas))
+        nome_nutri = ((await db.users.find_one({"id": user["id"]}, {"_id": 0, "name": 1})) or {}).get("name") or "Seu nutricionista"
+        await _avisar_no_app(pid, f"{nome_nutri.split(' ')[0]} publicou sua Avaliação {n}. Veja sua evolução!", "avaliacao_publicada")
+    return {"ok": True, **upd}
+
+
+def _r1(v):
+    """Arredonda para 1 casa (0,7999… → 0,8); None fica None."""
+    try:
+        return None if v in (None, "") else round(float(v), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _so_numeros(d: Optional[dict]) -> dict:
+    return {k: _r1(v) for k, v in (d or {}).items() if _r1(v) not in (None, 0.0)}
+
+
+@api.get("/patient/avaliacoes")
+async def minhas_avaliacoes(user=Depends(require_patient)):
+    """App do aluno › Evolução: só avaliações publicadas e realizadas (sem avaliação vazia), números arredondados,
+    fotos das 4 posições (avaliação e feedback semanal) e as datas das versões do plano para o gráfico."""
+    pid = user.get("patient_id")
+    p = await db.patients.find_one({"id": pid}, {"_id": 0, "sexo": 1, "nome": 1, "nutricionista_id": 1, "data_nascimento": 1, "fase_treino": 1, "usa_esteroides": 1, "meta_gordura": 1})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    evs = await db.evaluations.find({"paciente_id": pid, "publicada": True}, {"_id": 0}).to_list(None)
+    evs = [e for e in evs if _r1(e.get("peso"))]  # sem avaliação vazia
+    evs.sort(key=lambda e: str(e.get("data_avaliacao") or e.get("created_at") or ""))
+    ids = [e["id"] for e in evs]
+    fotos = {}
+    async for f in db.avaliacao_fotos.find({"paciente_id": pid, "avaliacao_id": {"$in": ids}}, {"_id": 0, "avaliacao_id": 1, "pose": 1, "data_url": 1}):
+        pose = "lado_direito" if f["pose"] == "lado" else f["pose"]
+        fotos.setdefault(f["avaliacao_id"], {})[pose] = f["data_url"]
+    nutri = await db.users.find_one({"id": p.get("nutricionista_id")}, {"_id": 0, "name": 1}) or {}
+    saida = []
+    for i, e in enumerate(evs):
+        comp = e.get("composicao") or {}
+        saida.append({"id": e["id"], "numero": i + 1, "data": str(e.get("data_avaliacao") or e.get("created_at") or "")[:10],
+                      "peso": _r1(e.get("peso")), "altura": _r1(e.get("altura")), "idade": e.get("idade"),
+                      "composicao": {k: _r1(comp.get(k)) for k in ("imc", "pct_gordura", "massa_magra", "massa_gorda") if _r1(comp.get(k)) is not None},
+                      "perimetria": _so_numeros(e.get("perimetria")), "dobras": _so_numeros(e.get("dobras")),
+                      "comentario": e.get("comentario"), "fotos": fotos.get(e["id"], {})})
+    # fotos semanais do feedback (cli0) também entram no antes e depois
+    semanais = []
+    async for f in db.feedbacks.find({"paciente_id": pid, "fotos": {"$exists": True, "$ne": {}}}, {"_id": 0, "criado_em": 1, "fotos": 1, "semana": 1}).sort("criado_em", 1):
+        semanais.append({"data": str(f.get("criado_em"))[:10], "fotos": f.get("fotos") or {}, "semana": f.get("semana")})
+    versoes = [{"versao": a["versao"], "data": str(a["criado_em"])[:10]} async for a in
+               db.plano_ajustes.find({"paciente_id": pid, "publicado": True}, {"_id": 0, "versao": 1, "criado_em": 1}).sort("versao", 1)]
+    return {"avaliacoes": saida, "avaliador": nutri.get("name") or "seu nutricionista", "sexo": p.get("sexo"),
+            "paciente": {k: p.get(k) for k in ("fase_treino", "usa_esteroides", "meta_gordura")},
+            "fotos_semanais": semanais, "versoes": versoes}
+
+
+# ── App do aluno (2ª etapa · cli0): Hoje, Dieta, registros, água, feedback semanal, retorno, assistente e exames ──
+import pdf_plano as _pdfp  # noqa: E402
+
+_SEMANA_PT = ["SEGUNDA", "TERÇA", "QUARTA", "QUINTA", "SEXTA", "SÁBADO", "DOMINGO"]
+_DIA_CURTO = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+ATRAPALHOU = ["Fome", "Falta de tempo", "Fim de semana/evento", "Não gostei de um alimento", "Outro"]
+ATRAPALHOU_TREINO = ["Falta de tempo", "Cansaço", "Dor/lesão", "Viagem/evento", "Outro"]
+AGUA_FAIXAS = ["< 1 L", "1–2 L", "2–3 L", "> 3 L"]
+
+
+def _hoje_br() -> date:
+    return now_utc().astimezone(TZ_BR).date()
+
+
+async def _paciente_do_aluno(user: dict) -> dict:
+    p = await db.patients.find_one({"id": user.get("patient_id")}, {"_id": 0, "lead_token": 0, "comprovante": 0, "fotos": 0})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    return p
+
+
+async def _plano_publicado(p: dict) -> bool:
+    if p.get("status_funil") in ("PLANO_ENTREGUE", "EM_ACOMPANHAMENTO") or p.get("plano_app"):
+        return True
+    return bool(await db.plano_ajustes.find_one({"paciente_id": p["id"], "publicado": True}, {"_id": 1}))
+
+
+async def _plano_do_dia(p: dict, dia: date) -> tuple:
+    """Plano que vale no dia (ciclo de carbo: o tipo do dia; senão o enviado ao app ou o mais novo) e a situação do ciclo."""
+    sit = ciclos_mod.situacao(p.get("ciclo_carbo"), dia)
+    doc = None
+    for chave in ciclos_mod.chaves_do_dia(sit):
+        doc = doc or await db.planos_manuais.find_one({"paciente_id": p["id"], "ciclo_tipo": chave}, {"_id": 0}, sort=[("atualizado_em", -1)])
+    envio = p.get("plano_app") or {}
+    if not doc and envio.get("plano_id"):
+        doc = await db.planos_manuais.find_one({"id": envio["plano_id"], "paciente_id": p["id"]}, {"_id": 0})
+    if not doc:
+        doc = await db.planos_manuais.find_one({"paciente_id": p["id"]}, {"_id": 0}, sort=[("atualizado_em", -1), ("criado_em", -1)])
+    return doc, sit
+
+
+def _item_app(it: dict) -> dict:
+    return {"nome": _pdfp.nome_generico(it.get("nome") or it.get("alimento_nome") or ""), "qtd": _pdfp.quantidade(it),
+            "kcal": round(_coerce_float((it.get("nutrientes") or {}).get("energia_kcal")) or 0),
+            "subs": [{"nome": _pdfp.nome_generico(s.get("nome") or s.get("alimento_nome") or ""), "qtd": _pdfp.quantidade(s)}
+                     for s in (it.get("substitutos") or []) if (s.get("nome") or s.get("alimento_nome"))],
+            "obs": (it.get("observacao") or "").strip() or None}
+
+
+def _refeicoes_app(plano: dict) -> list:
+    out = []
+    for i, r in enumerate(plano.get("refeicoes") or []):
+        itens = [_item_app(x) for x in r.get("alimentos") or [] if (x.get("nome") or x.get("alimento_nome"))]
+        if not itens:
+            continue
+        out.append({"idx": i, "nome": (r.get("nome") or f"Refeição {i + 1}").strip(), "horario": (r.get("horario") or "").strip()[:5],
+                    "kcal": round(_coerce_float((r.get("totais") or {}).get("energia_kcal")) or 0), "itens": itens,
+                    "opcoes": [[_item_app(x) for x in op.get("alimentos") or [] if (x.get("nome") or x.get("alimento_nome"))] for op in r.get("opcoes") or []],
+                    "observacao": (r.get("observacao") or "").strip() or None})
+    return out
+
+
+def _meta_agua(p: dict) -> int:
+    peso = _coerce_float(p.get("peso")) or 70
+    return int(max(2000, min(5000, round(peso * 35 / 250) * 250)))
+
+
+async def _meta_treinos(p: dict) -> int:
+    sv = p.get("servico") or {}
+    if isinstance(sv.get("meta_treinos"), int) and sv["meta_treinos"] > 0:
+        return sv["meta_treinos"]
+    anam = await _anamnese_principal(p["id"]) or {}
+    planas = {}
+    for bloco in (anam.get("formulario") or {}).values():
+        if isinstance(bloco, dict):
+            planas.update(bloco)
+    dias = planas.get("dias_treino")
+    if isinstance(dias, list) and dias:
+        return len([d for d in dias if d and "nenhum" not in str(d).lower()]) or 5
+    return 5
+
+
+def _segunda(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+def _semana_ref_envio(dia_feedback: Optional[int], hoje: date, ja_enviou_semana_passada: bool) -> date:
+    """Semana (segunda) a que o feedback enviado hoje pertence: atrasado até 3 dias conta para a semana anterior."""
+    seg = _segunda(hoje)
+    if isinstance(dia_feedback, int) and not ja_enviou_semana_passada:
+        prazo_anterior = seg - timedelta(days=7) + timedelta(days=dia_feedback)
+        if hoje.weekday() < dia_feedback and 0 < (hoje - prazo_anterior).days <= 3:
+            return seg - timedelta(days=7)
+    return seg
+
+
+async def _numero_semana(p: dict, ref: date) -> int:
+    inicio = crm_mod._data((p.get("assinatura") or {}).get("inicio"))
+    if not inicio:
+        prim = await db.plano_ajustes.find_one({"paciente_id": p["id"]}, {"_id": 0, "criado_em": 1}, sort=[("versao", 1)])
+        inicio = crm_mod._data((prim or {}).get("criado_em")) or ref
+    return max(1, (ref - _segunda(inicio)).days // 7 + 1)
+
+
+async def _situacao_feedback(p: dict, hoje: date) -> dict:
+    """Do aluno nesta semana: dia, se é hoje, se está atrasado e o status do envio."""
+    dia = (p.get("servico") or {}).get("dia_feedback")
+    seg = _segunda(hoje)
+    atual = await db.feedbacks.find_one({"paciente_id": p["id"], "semana_ref": seg.isoformat()}, {"_id": 0, "fotos": 0, "retorno": 0})
+    anterior = await db.feedbacks.find_one({"paciente_id": p["id"], "semana_ref": (seg - timedelta(days=7)).isoformat()}, {"_id": 1})
+    prazo = seg + timedelta(days=dia) if isinstance(dia, int) else None
+    atrasado_passado = isinstance(dia, int) and not anterior and hoje.weekday() < dia and (hoje - (seg - timedelta(days=7) + timedelta(days=dia))).days <= 3
+    return {"dia": dia, "dia_nome": crm_mod.DIAS_SEMANA[dia] if isinstance(dia, int) else None, "hoje": prazo == hoje and not atual,
+            "atrasado": bool((prazo and prazo < hoje and not atual) or atrasado_passado), "enviado": bool(atual),
+            "status": (atual or {}).get("status")}
+
+
+def _etapas_pre_plano(p: dict, ctx: dict) -> list:
+    def fmt(v, hora=False):
+        if not v:
+            return None
+        d = _dt(v) if hora else None
+        if hora and d:
+            return d.astimezone(TZ_BR).strftime("%d/%m às %H:%M")
+        s = str(v)[:10]
+        return f"{s[8:10]}/{s[5:7]}" if len(s) == 10 else None
+    etapas = [("Pagamento confirmado", ctx.get("pago_em"), fmt(ctx.get("pago_em"))),
+              ("Formulário de anamnese", ctx.get("form_em"), fmt(ctx.get("form_em"))),
+              ("Avaliação", ctx.get("avaliado_em") or None, fmt(ctx.get("avaliado_em")) or fmt(ctx.get("consulta_em"), hora=True)),
+              ("Plano em preparação", ctx.get("avaliado_em"), "o Rogério está montando" if ctx.get("avaliado_em") else None),
+              ("Plano publicado", None, None)]
+    out, atual_marcado = [], False
+    for nome, feito, detalhe in etapas:
+        if feito and nome != "Plano em preparação":
+            estado = "feito"
+        elif not atual_marcado:
+            estado, atual_marcado = "atual", True
+        else:
+            estado = "futuro"
+        out.append({"nome": nome, "estado": estado, "detalhe": detalhe})
+    return out
+
+
+@api.get("/patient/hoje")
+async def aluno_hoje(user=Depends(require_patient)):
+    """Aba Hoje: o dia do aluno em uma tela (refeição da vez, progresso, água, ciclo, feedback, plano atualizado)."""
+    p = await _paciente_do_aluno(user)
+    hoje = _hoje_br()
+    agora_local = now_utc().astimezone(TZ_BR)
+    nome = (p.get("nome") or user.get("name") or "").split(" ")[0]
+    sauda = "BOM DIA" if agora_local.hour < 12 else "BOA TARDE" if agora_local.hour < 18 else "BOA NOITE"
+    base = {"cabecalho": f"{_SEMANA_PT[hoje.weekday()]} · {hoje.strftime('%d/%m')} · {sauda}, {nome.upper()}", "nome": nome,
+            "modulos": crm_mod.modulos_de(p), "servico": crm_mod.servico_de(p)}
+    if not await _plano_publicado(p):
+        # "Seu plano está a caminho": linha do tempo e tarefas até a avaliação
+        pg = await db.pagamentos.find_one({"paciente_id": p["id"]}, {"_id": 0, "data_pagamento": 1}, sort=[("data_pagamento", 1)])
+        rs = await db.reservas.find_one({"paciente_id": p["id"], "status": "confirmada"}, {"_id": 0, "confirmada_em": 1})
+        consulta = await db.consultations.find_one({"paciente_id": p["id"], "status": {"$nin": ["CANCELADA", "CANCELADO"]}}, {"_id": 0, "data_hora": 1}, sort=[("data_hora", -1)])
+        aval = await db.evaluations.find_one({"paciente_id": p["id"]}, {"_id": 0, "data_avaliacao": 1, "created_at": 1}, sort=[("created_at", 1)])
+        fotos = await db.avaliacao_fotos.distinct("pose", {"paciente_id": p["id"], "avaliacao_id": {"$in": ["preconsulta", "app-inicial"]}})
+        ctx = {"pago_em": (pg or {}).get("data_pagamento") or (rs or {}).get("confirmada_em") or (p.get("assinatura") or {}).get("ultimo_pagamento"),
+               "form_em": p.get("preconsulta_enviada_em") or ((p.get("formulario") or {}).get("respondido_em")),
+               "consulta_em": (consulta or {}).get("data_hora"),
+               "avaliado_em": (aval or {}).get("data_avaliacao") or (aval or {}).get("created_at")}
+        poses = {"lado_direito" if x == "lado" else x for x in fotos}
+        jejum = p.get("peso_jejum") or {}
+        return {**base, "publicado": False, "etapas": _etapas_pre_plano(p, ctx),
+                "tarefas": [{"id": "fotos", "texto": "Enviar as 4 fotos do protocolo", "feito": len(poses & {"frente", "costas", "lado_direito", "lado_esquerdo"}) >= 4,
+                             "detalhe": f"{len(poses)} de 4"},
+                            {"id": "peso", "texto": "Peso em jejum", "feito": bool(jejum.get("valor")),
+                             "detalhe": f"{str(jejum.get('valor')).replace('.', ',')} kg" if jejum.get("valor") else "ao acordar, antes de comer"}]}
+    doc, sit = await _plano_do_dia(p, hoje)
+    refeicoes = _refeicoes_app(await _enrich_plano(doc)) if doc else []
+    regs = {r["idx"]: {k: r.get(k) for k in ("tipo", "de", "para", "texto")} async for r in
+            db.refeicao_registros.find({"paciente_id": p["id"], "data": hoje.isoformat()}, {"_id": 0})}
+    agua = await db.agua_registros.find_one({"paciente_id": p["id"], "data": hoje.isoformat()}, {"_id": 0}) or {}
+    nov = await db.plano_ajustes.find_one({"paciente_id": p["id"], "publicado": True, "versao": {"$gt": 1}, "visto_em": None}, {"_id": 0, "snapshot": 0}, sort=[("versao", -1)])
+    return {**base, "publicado": True, "refeicoes": refeicoes, "registros": {str(k): v for k, v in regs.items()},
+            "feitas": len(regs), "agua": {"ml": int(agua.get("ml") or 0), "meta": _meta_agua(p)},
+            "ciclo": {"nivel": sit.get("nivel") or sit["chave"], "texto": sit.get("rotulo") or sit.get("texto")} if sit else None,
+            "feedback": await _situacao_feedback(p, hoje), "novidade": _ajuste_publico(nov) if nov else None,
+            "hora": agora_local.strftime("%H:%M")}
+
+
+class RegistroRefeicaoIn(BaseModel):
+    tipo: Literal["segui", "substituicao", "outra", "pulei"]
+    de: Optional[str] = Field(default=None, max_length=200)
+    para: Optional[str] = Field(default=None, max_length=200)
+    texto: Optional[str] = Field(default=None, max_length=500)
+    foto: Optional[str] = None
+
+
+@api.post("/patient/hoje/refeicoes/{idx}")
+async def aluno_registrar_refeicao(idx: int, payload: RegistroRefeicaoIn, user=Depends(require_patient)):
+    """"✓ Segui o plano" ou "⇄ Troquei": substituição liberada (conta como seguido), outra refeição ou pulei."""
+    p = await _paciente_do_aluno(user)
+    if payload.foto and (not payload.foto.startswith("data:image/") or len(payload.foto) > 4_500_000):
+        raise HTTPException(400, "Envie uma imagem de até 3 MB")
+    hoje = _hoje_br().isoformat()
+    doc = {"paciente_id": p["id"], "data": hoje, "idx": idx, "tipo": payload.tipo, "de": payload.de, "para": payload.para,
+           "texto": (payload.texto or "").strip() or None, "foto": payload.foto, "em": iso(now_utc()),
+           "conta_como_plano": payload.tipo in ("segui", "substituicao")}
+    await db.refeicao_registros.update_one({"paciente_id": p["id"], "data": hoje, "idx": idx}, {"$set": doc}, upsert=True)
+    return {"ok": True, **{k: v for k, v in doc.items() if k != "foto"}}
+
+
+@api.delete("/patient/hoje/refeicoes/{idx}")
+async def aluno_desfazer_refeicao(idx: int, user=Depends(require_patient)):
+    await db.refeicao_registros.delete_one({"paciente_id": user.get("patient_id"), "data": _hoje_br().isoformat(), "idx": idx})
+    return {"ok": True}
+
+
+class AguaIn(BaseModel):
+    ml: int = Field(ge=-1000, le=2000)
+
+
+@api.post("/patient/hoje/agua")
+async def aluno_agua(payload: AguaIn, user=Depends(require_patient)):
+    hoje = _hoje_br().isoformat()
+    pid = user.get("patient_id")
+    await db.agua_registros.update_one({"paciente_id": pid, "data": hoje}, {"$inc": {"ml": payload.ml}, "$set": {"em": iso(now_utc())}}, upsert=True)
+    r = await db.agua_registros.find_one({"paciente_id": pid, "data": hoje}, {"_id": 0})
+    if (r or {}).get("ml", 0) < 0:
+        await db.agua_registros.update_one({"paciente_id": pid, "data": hoje}, {"$set": {"ml": 0}})
+        r["ml"] = 0
+    return {"ml": int(r.get("ml") or 0)}
+
+
+class PesoJejumIn(BaseModel):
+    valor: float = Field(gt=20, lt=400)
+
+
+@api.post("/patient/peso-jejum")
+async def aluno_peso_jejum(payload: PesoJejumIn, user=Depends(require_patient)):
+    await db.patients.update_one({"id": user.get("patient_id")}, {"$set": {"peso_jejum": {"valor": round(payload.valor, 1), "em": iso(now_utc())}}})
+    return {"ok": True}
+
+
+class FotoAlunoIn(BaseModel):
+    pose: Literal["frente", "costas", "lado_direito", "lado_esquerdo"]
+    data_url: str
+
+
+@api.post("/patient/fotos-iniciais")
+async def aluno_fotos_iniciais(payload: FotoAlunoIn, user=Depends(require_patient)):
+    """Tarefa "Enviar as 4 fotos do protocolo" antes da avaliação (ficam com as fotos das avaliações)."""
+    if not payload.data_url.startswith("data:image/") or len(payload.data_url) > 4_500_000:
+        raise HTTPException(400, "Envie uma imagem de até 3 MB")
+    pid = user.get("patient_id")
+    await db.avaliacao_fotos.delete_many({"paciente_id": pid, "avaliacao_id": {"$in": ["preconsulta", "app-inicial"]}, "pose": {"$in": _poses_iguais(payload.pose)}})
+    await db.avaliacao_fotos.insert_one({"id": str(uuid.uuid4()), "paciente_id": pid, "avaliacao_id": "app-inicial", "pose": payload.pose,
+                                         "data_url": payload.data_url, "enviado_em": iso(now_utc()), "origem": "app"})
+    return {"ok": True}
+
+
+@api.get("/patient/dieta")
+async def aluno_dieta(dia: Optional[int] = Query(default=None, ge=0, le=6), user=Depends(require_patient)):
+    """Aba Dieta: plano do dia (seletor da semana com o tipo de carbo), refeições com medida caseira e as trocas liberadas."""
+    p = await _paciente_do_aluno(user)
+    hoje = _hoje_br()
+    if not await _plano_publicado(p):
+        return {"publicado": False}
+    dias = []
+    for k in range(7):
+        d = hoje + timedelta(days=k)
+        sit = ciclos_mod.situacao(p.get("ciclo_carbo"), d)
+        dias.append({"dia": d.weekday(), "rotulo": "Hoje" if k == 0 else _DIA_CURTO[d.weekday()], "data": d.isoformat(),
+                     "nivel": (sit or {}).get("nivel") or (sit or {}).get("chave"), "tipo": (sit or {}).get("rotulo")})
+    dias.sort(key=lambda x: (x["data"]))
+    escolhido = next((x for x in dias if x["dia"] == dia), dias[0]) if dia is not None else dias[0]
+    doc, sit = await _plano_do_dia(p, date.fromisoformat(escolhido["data"]))
+    if not doc:
+        return {"publicado": True, "refeicoes": [], "dias": dias if p.get("ciclo_carbo") else []}
+    plano = await _enrich_plano(doc)
+    ultimo = await db.plano_ajustes.find_one({"paciente_id": p["id"], "publicado": True}, {"_id": 0, "versao": 1}, sort=[("versao", -1)])
+    return {"publicado": True, "versao": (ultimo or {}).get("versao"), "titulo": doc.get("titulo"), "dias": dias if p.get("ciclo_carbo") else [],
+            "dia_sel": escolhido["dia"], "tipo": (sit or {}).get("rotulo"), "kcal": round(_coerce_float((plano.get("totais_dia") or {}).get("energia_kcal")) or 0),
+            "refeicoes": _refeicoes_app(plano), "agua_ml": _meta_agua(p),
+            "orientacoes": [{"titulo": o.get("titulo"), "texto": o.get("conteudo")} for o in (plano.get("orientacoes") or [])][:12]}
+
+
+# ── Feedback semanal ──
+class FeedbackIn(BaseModel):
+    aderencia: Literal[100, 75, 50, 40]
+    atrapalhou: List[str] = []
+    refeicao_dificil: List[str] = []
+    peso: Optional[float] = Field(default=None, gt=20, lt=400)
+    fome: Optional[int] = Field(default=None, ge=1, le=5)
+    sono: Optional[int] = Field(default=None, ge=1, le=5)
+    energia: Optional[int] = Field(default=None, ge=1, le=5)
+    intestino: Optional[int] = Field(default=None, ge=1, le=5)
+    agua: Optional[str] = None
+    treinos: Optional[int] = Field(default=None, ge=0, le=14)
+    treino_atrapalhou: List[str] = []
+    fotos: dict = {}
+    recado: Optional[str] = Field(default=None, max_length=1500)
+
+
+async def _aderencia_registrada(pid: str, de: date, ate: date) -> Optional[int]:
+    """% das refeições marcadas como seguidas no app (Segui ou troca liberada) na semana."""
+    regs = [r async for r in db.refeicao_registros.find({"paciente_id": pid, "data": {"$gte": de.isoformat(), "$lte": ate.isoformat()}}, {"_id": 0, "conta_como_plano": 1})]
+    if not regs:
+        return None
+    return round(100 * sum(1 for r in regs if r.get("conta_como_plano")) / len(regs))
+
+
+@api.get("/patient/feedback")
+async def aluno_feedback_info(user=Depends(require_patient)):
+    """Formulário do feedback: refeições do plano, meta de treinos, fotos da semana passada (contorno) e histórico."""
+    p = await _paciente_do_aluno(user)
+    hoje = _hoje_br()
+    doc, _ = await _plano_do_dia(p, hoje)
+    nomes = [r["nome"] for r in _refeicoes_app(await _enrich_plano(doc))] if doc else ["Café da manhã", "Almoço", "Lanche", "Jantar", "Ceia"]
+    ultimo_com_foto = await db.feedbacks.find_one({"paciente_id": p["id"], "fotos": {"$exists": True, "$ne": {}}}, {"_id": 0, "fotos": 1}, sort=[("criado_em", -1)])
+    historico = [f async for f in db.feedbacks.find({"paciente_id": p["id"]}, {"_id": 0, "fotos": 0, "retorno.audio": 0}).sort("criado_em", -1).limit(12)]
+    return {"situacao": await _situacao_feedback(p, hoje), "refeicoes": nomes, "meta_treinos": await _meta_treinos(p),
+            "treino": "treino" in crm_mod.modulos_de(p) or "feedback_completo" in crm_mod.modulos_de(p),
+            "aderencia_app": await _aderencia_registrada(p["id"], _segunda(hoje) - timedelta(days=1), hoje),
+            "fotos_anteriores": (ultimo_com_foto or {}).get("fotos") or {}, "historico": historico,
+            "opcoes": {"atrapalhou": ATRAPALHOU, "treino_atrapalhou": ATRAPALHOU_TREINO, "agua": AGUA_FAIXAS}}
+
+
+@api.post("/patient/feedback", status_code=201)
+async def aluno_enviar_feedback(payload: FeedbackIn, user=Depends(require_patient)):
+    p = await _paciente_do_aluno(user)
+    hoje = _hoje_br()
+    fotos = {}
+    for pose, url in (payload.fotos or {}).items():
+        if pose in ("frente", "costas", "lado_direito", "lado_esquerdo") and isinstance(url, str) and url.startswith("data:image/") and len(url) <= 4_500_000:
+            fotos[pose] = url
+    anterior = await db.feedbacks.find_one({"paciente_id": p["id"], "semana_ref": (_segunda(hoje) - timedelta(days=7)).isoformat()}, {"_id": 1})
+    ref = _semana_ref_envio((p.get("servico") or {}).get("dia_feedback"), hoje, bool(anterior))
+    if await db.feedbacks.find_one({"paciente_id": p["id"], "semana_ref": ref.isoformat()}, {"_id": 1}):
+        raise HTTPException(409, "O feedback desta semana já foi enviado.")
+    meta = await _meta_treinos(p)
+    doc = {"id": str(uuid.uuid4()), "paciente_id": p["id"], "nutricionista_id": p.get("nutricionista_id"), "semana_ref": ref.isoformat(),
+           "semana": await _numero_semana(p, ref), "criado_em": iso(now_utc()), "status": "enviado", "respondido_em": None,
+           **payload.model_dump(exclude={"fotos"}), "meta_treinos": meta, "fotos": fotos, "servico": crm_mod.servico_de(p),
+           "aderencia_app": await _aderencia_registrada(p["id"], ref - timedelta(days=1), hoje)}
+    if payload.aderencia == 100:
+        doc["atrapalhou"] = []
+    await db.feedbacks.insert_one(dict(doc))
+    if payload.peso:
+        await db.patients.update_one({"id": p["id"]}, {"$set": {"peso_jejum": {"valor": round(payload.peso, 1), "em": doc["criado_em"]}}})
+    return {k: v for k, v in doc.items() if k not in ("_id", "fotos")}
+
+
+@api.get("/patient/feedbacks/{fid}")
+async def aluno_ver_feedback(fid: str, user=Depends(require_patient)):
+    f = await db.feedbacks.find_one({"id": fid, "paciente_id": user.get("patient_id")}, {"_id": 0, "fotos": 0})
+    if not f:
+        raise HTTPException(404, "Feedback não encontrado")
+    if f.get("status") == "respondido" and not f.get("retorno_visto_em"):
+        await db.feedbacks.update_one({"id": fid}, {"$set": {"retorno_visto_em": iso(now_utc())}})
+    return f
+
+
+# ── Exames novos pelo app ──
+@api.post("/patient/exames", status_code=201)
+async def aluno_enviar_exame(file: UploadFile = File(...), user=Depends(require_patient)):
+    """Exames novos (reavaliação), foto ou PDF: vão direto para a aba Exames da ficha e o Rogério recebe um aviso."""
+    p = await _paciente_do_aluno(user)
+    ct = (file.content_type or "").lower()
+    if ct not in af.UPLOAD_TIPOS:
+        raise HTTPException(400, "Envie PDF, JPG ou PNG")
+    contents = await file.read()
+    if len(contents) > af.UPLOAD_MAX_BYTES:
+        raise HTTPException(400, "Arquivo maior que 10 MB")
+    agora = iso(now_utc())
+    nome = (file.filename or f"exame{af.UPLOAD_TIPOS[ct]}")[:120]
+    aid, eid = str(uuid.uuid4()), str(uuid.uuid4())
+    await db.anexos_paciente.insert_one({"id": aid, "paciente_id": p["id"], "nutricionista_id": p.get("nutricionista_id"), "destino": "exame",
+                                         "origem": "app", "file_name": nome, "content_type": ct,
+                                         "data_url": f"data:{ct};base64,{_base64.b64encode(contents).decode()}", "created_at": agora})
+    pdf = ct == "application/pdf"
+    await db.exams.insert_one({"id": eid, "paciente_id": p["id"], "file_name": nome, "markers": [],
+                               "resumo": "Exame novo enviado pelo app. Analisando…" if pdf else "Imagem enviada pelo app (sem leitura automática): abra o arquivo.",
+                               "conduta_sugerida": "", "observacoes": "", "origem": "app", "anexo_id": aid, "created_at": agora, "visto": False})
+    if pdf:
+        tarefa = asyncio.create_task(_analisar_exame_preconsulta(eid, contents))
+        _tarefas_fundo.add(tarefa)
+        tarefa.add_done_callback(_tarefas_fundo.discard)
+    return {"id": eid, "file_name": nome}
+
+
+# ── Assistente: só o plano dele; fora disso encaminha ao Rogério ──
+_ASSISTENTE_REGRAS = (
+    "Você é o assistente do app do aluno. Responda SOMENTE dúvidas sobre o plano alimentar dele (abaixo): quantidades, "
+    "medidas caseiras, horários, substituições LIBERADAS no plano (lista 'subs' de cada alimento) e equivalências que estejam no plano. "
+    "Respostas curtas (até 3 frases), em português do Brasil, sem emoji, começando direto pela resposta (ex.: 'Pode sim! No seu plano: …'). "
+    "Nunca invente trocas, suplementos, remédios, diagnósticos ou mudanças de calorias. "
+    "Se a pergunta NÃO puder ser respondida só com o plano (sintomas, exames, treino, mudar a dieta, comer algo fora do plano, "
+    "suplementos, qualquer outro assunto), responda exatamente começando com [ENCAMINHAR] seguido de uma frase curta "
+    "dizendo que vai passar para o Rogério responder."
+)
+
+
+@api.post("/patient/assistente")
+async def aluno_assistente(payload: PatientChatIn, user=Depends(require_patient)):
+    p = await _paciente_do_aluno(user)
+    session_id = f"patient-{user['id']}"
+    doc, _ = await _plano_do_dia(p, _hoje_br())
+    plano = _refeicoes_app(await _enrich_plano(doc)) if doc and await _plano_publicado(p) else []
+    historico = await db.patient_messages.find({"session_id": session_id, "kind": {"$in": [None, "assistente"]}}, {"_id": 0}).sort("created_at", -1).to_list(8)
+    agora = iso(now_utc())
+    await db.patient_messages.insert_one({"id": str(uuid.uuid4()), "session_id": session_id, "user_id": user["id"], "patient_id": p["id"],
+                                          "role": "user", "kind": "assistente", "content": payload.message, "created_at": agora})
+    contexto = json.dumps({"nome": (p.get("nome") or "").split(" ")[0], "refeicoes": plano}, ensure_ascii=False)[:12000]
+    conversa = "".join(f"{m['role']}: {m['content']}\n" for m in reversed(historico)) + f"user: {payload.message}"
+    encaminhado = False
+    if not plano:
+        texto, encaminhado = "[ENCAMINHAR] Seu plano ainda não foi publicado; vou passar sua dúvida para o Rogério.", True
+    else:
+        try:
+            texto = await _ai_rapido(f"assistente-{p['id']}", f"{_ASSISTENTE_REGRAS}\n\nPLANO DO ALUNO (JSON):\n{contexto}", conversa, max_tokens=500)
+        except Exception:  # noqa: BLE001
+            texto = "[ENCAMINHAR] Não consegui responder agora; vou passar sua dúvida para o Rogério."
+    if texto.strip().startswith("[ENCAMINHAR]"):
+        encaminhado = True
+        texto = texto.strip()[len("[ENCAMINHAR]"):].strip() or "Boa pergunta: essa eu passo para o Rogério te responder."
+        await db.duvidas.insert_one({"id": str(uuid.uuid4()), "paciente_id": p["id"], "nutricionista_id": p.get("nutricionista_id"),
+                                     "pergunta": payload.message, "criado_em": agora, "respondida": False})
+    msg = {"id": str(uuid.uuid4()), "session_id": session_id, "user_id": user["id"], "patient_id": p["id"], "role": "assistant",
+           "kind": "assistente", "content": texto, "encaminhado": encaminhado, "created_at": iso(now_utc())}
+    await db.patient_messages.insert_one(dict(msg))
+    msg.pop("_id", None)
+    return msg
+
+
+@api.get("/patient/avisos")
+async def aluno_avisos(user=Depends(require_patient)):
+    """Notificações do app: plano atualizado, avaliação publicada, retorno do feedback, renovação, lembretes."""
+    pid = user.get("patient_id")
+    rows = await db.patient_messages.find({"$or": [{"session_id": f"patient-{user['id']}"}, {"session_id": f"patient-pending-{pid}"}],
+                                           "kind": {"$in": ["plano_atualizado", "avaliacao_publicada", "retorno_feedback", "renovacao", "lembrete_feedback", "resposta_duvida"]}},
+                                          {"_id": 0}).sort("created_at", -1).to_list(30)
+    return rows
+
+
+# ── Lado do Rogério: feedbacks da semana, responder, rascunhos do Dr. Donatto e do Belmiro ──
+@api.get("/feedbacks/semana")
+async def feedbacks_da_semana(semana: Optional[str] = None, user=Depends(require_nutritionist)):
+    """Painel › Feedbacks da semana: Enviou · Atrasado · Respondido, aderência, treinos, peso e o que atrapalhou (com alertas)."""
+    hoje = _hoje_br()
+    seg = date.fromisoformat(semana) if semana else _segunda(hoje)
+    pacientes = await db.patients.find({"nutricionista_id": user["id"], "servico.dia_feedback": {"$ne": None},
+                                        "status_funil": {"$in": ["PLANO_ENTREGUE", "EM_ACOMPANHAMENTO"]}}, {"_id": 0, "fotos": 0, "comprovante": 0}).to_list(2000)
+    fbs = {f["paciente_id"]: f async for f in db.feedbacks.find({"nutricionista_id": user["id"], "semana_ref": seg.isoformat()}, {"_id": 0, "fotos": 0, "retorno.audio": 0})}
+    # pacientes que mandaram sem dia definido também entram
+    faltam = [pid for pid in fbs if pid not in {p["id"] for p in pacientes}]
+    if faltam:
+        pacientes += await db.patients.find({"id": {"$in": faltam}}, {"_id": 0, "fotos": 0, "comprovante": 0}).to_list(None)
+    linhas = []
+    for p in pacientes:
+        f = fbs.get(p["id"])
+        dia = (p.get("servico") or {}).get("dia_feedback")
+        prazo = seg + timedelta(days=dia) if isinstance(dia, int) else None
+        if f:
+            status = "respondido" if f.get("status") == "respondido" else "enviou"
+        else:
+            status = "atrasado" if prazo and prazo < hoje else "aguardando"
+        ant = await db.feedbacks.find_one({"paciente_id": p["id"], "semana_ref": {"$lt": seg.isoformat()}, "peso": {"$ne": None}}, {"_id": 0, "peso": 1}, sort=[("semana_ref", -1)])
+        peso_dif = round(f["peso"] - ant["peso"], 1) if f and f.get("peso") and ant else None
+        alertas = []
+        if f:
+            if f.get("aderencia") is not None and f["aderencia"] < 75:
+                alertas.append("aderência abaixo de 75%")
+            if f.get("treinos") is not None and f.get("meta_treinos") and f["treinos"] < f["meta_treinos"]:
+                alertas.append("treinos abaixo da meta")
+            if peso_dif is not None and abs(peso_dif) < 0.2:
+                alertas.append("peso parado")
+        linhas.append({"paciente_id": p["id"], "nome": p.get("nome"), "servico": crm_mod.servico_de(p), "status": status,
+                       "dia": crm_mod.DIAS_SEMANA[dia] if isinstance(dia, int) else None, "feedback_id": (f or {}).get("id"),
+                       "aderencia": (f or {}).get("aderencia"), "treinos": (f or {}).get("treinos"), "meta_treinos": (f or {}).get("meta_treinos"),
+                       "peso": (f or {}).get("peso"), "peso_dif": peso_dif, "atrapalhou": (f or {}).get("atrapalhou") or [], "alertas": alertas})
+    ordem = {"enviou": 0, "atrasado": 1, "aguardando": 2, "respondido": 3}
+    linhas.sort(key=lambda x: (ordem[x["status"]], -len(x["alertas"]), (x["nome"] or "").lower()))
+    return {"semana": seg.isoformat(), "fim": (seg + timedelta(days=6)).isoformat(), "linhas": linhas,
+            "contagem": {k: sum(1 for x in linhas if x["status"] == k) for k in ordem}}
+
+
+@api.get("/feedbacks/{fid}")
+async def ver_feedback(fid: str, user=Depends(require_nutritionist)):
+    """Responder feedback: esta semana × anteriores, respostas, fotos e o retorno."""
+    f = await db.feedbacks.find_one({"id": fid, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not f:
+        raise HTTPException(404, "Feedback não encontrado")
+    if f.get("status") == "enviado":
+        await db.feedbacks.update_one({"id": fid}, {"$set": {"status": "em_analise"}})
+        f["status"] = "em_analise"
+    p = await db.patients.find_one({"id": f["paciente_id"]}, {"_id": 0, "nome": 1, "id": 1, "servico": 1, "assinatura": 1})
+    anteriores = [x async for x in db.feedbacks.find({"paciente_id": f["paciente_id"], "semana_ref": {"$lt": f["semana_ref"]}},
+                                                      {"_id": 0, "semana": 1, "semana_ref": 1, "aderencia": 1, "treinos": 1, "meta_treinos": 1, "peso": 1}).sort("semana_ref", -1).limit(2)]
+    return {**f, "paciente": {"id": p["id"], "nome": p.get("nome"), "servico": crm_mod.servico_de(p), "modulos": crm_mod.modulos_de(p)},
+            "anteriores": list(reversed(anteriores))}
+
+
+class RascunhoRetornoIn(BaseModel):
+    agente: Literal["donatto", "belmiro"]
+
+
+@api.post("/feedbacks/{fid}/rascunho")
+async def rascunho_retorno(fid: str, payload: RascunhoRetornoIn, user=Depends(require_nutritionist)):
+    """✦ Dr. Donatto · nutrição (só nutrição) ou ✦ Belmiro · treino (Gold e Treino): rascunho para o Rogério revisar."""
+    f = await db.feedbacks.find_one({"id": fid, "nutricionista_id": user["id"]}, {"_id": 0, "fotos": 0, "retorno": 0})
+    if not f:
+        raise HTTPException(404, "Feedback não encontrado")
+    p = await db.patients.find_one({"id": f["paciente_id"]}, {"_id": 0, "nome": 1, "objetivo": 1, "fase_treino": 1, "servico": 1, "assinatura": 1})
+    if payload.agente == "belmiro" and crm_mod.servico_de(p) not in ("gold", "treino"):
+        raise HTTPException(400, "O Belmiro responde treino só para Consultoria Gold e Consultoria de Treino.")
+    anteriores = [x async for x in db.feedbacks.find({"paciente_id": f["paciente_id"], "semana_ref": {"$lt": f["semana_ref"]}},
+                                                      {"_id": 0, "semana": 1, "aderencia": 1, "treinos": 1, "peso": 1}).sort("semana_ref", -1).limit(3)]
+    dados = json.dumps({"aluno": (p.get("nome") or "").split(" ")[0], "objetivo": p.get("objetivo"), "fase": p.get("fase_treino"),
+                        "esta_semana": {k: f.get(k) for k in ("semana", "aderencia", "atrapalhou", "refeicao_dificil", "peso", "fome", "sono", "energia",
+                                                              "intestino", "agua", "treinos", "meta_treinos", "treino_atrapalhou", "recado")},
+                        "semanas_anteriores": anteriores}, ensure_ascii=False, default=str)
+    if payload.agente == "donatto":
+        sistema = ("Você é o Dr. Donatto e escreve o RASCUNHO do retorno do feedback semanal que o nutricionista Rogério vai revisar. "
+                   "Fale SÓ de nutrição (aderência, fome, refeições difíceis, água, intestino, peso). Não comente treino. "
+                   "Tom próximo e direto, primeira pessoa do Rogério, até 5 frases, sem emoji, sem prometer mudança no plano.")
+    else:
+        sistema = ("Você é o Belmiro, treinador, e escreve o RASCUNHO da parte de TREINO do retorno semanal que o Rogério vai revisar. "
+                   "Fale SÓ de treino (treinos feitos x meta, o que atrapalhou, energia, sono). Não comente dieta. "
+                   "Tom próximo e direto, até 4 frases, sem emoji.")
+    try:
+        texto = await _ai_rapido(f"retorno-{fid}-{payload.agente}", sistema, f"Dados do feedback:\n{dados}\n\nEscreva o rascunho.", max_tokens=600)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(503, f"IA indisponível agora: {str(e)[:120]}")
+    return {"agente": payload.agente, "texto": texto.strip()}
+
+
+class RetornoIn(BaseModel):
+    texto: Optional[str] = Field(default=None, max_length=4000)
+    audio: Optional[str] = None  # data:audio/webm;base64,...
+    audio_segundos: Optional[int] = None
+
+
+@api.post("/feedbacks/{fid}/retorno")
+async def enviar_retorno(fid: str, payload: RetornoIn, user=Depends(require_nutritionist)):
+    f = await db.feedbacks.find_one({"id": fid, "nutricionista_id": user["id"]}, {"_id": 0, "fotos": 0})
+    if not f:
+        raise HTTPException(404, "Feedback não encontrado")
+    if not (payload.texto or "").strip() and not payload.audio:
+        raise HTTPException(400, "Escreva o retorno ou grave um áudio.")
+    if payload.audio and (not payload.audio.startswith("data:audio/") or len(payload.audio) > 8_000_000):
+        raise HTTPException(400, "Áudio inválido ou muito longo (até ~5 min).")
+    agora = iso(now_utc())
+    retorno = {"texto": (payload.texto or "").strip() or None, "audio": payload.audio, "audio_segundos": payload.audio_segundos, "em": agora, "por": user.get("name")}
+    await db.feedbacks.update_one({"id": fid}, {"$set": {"retorno": retorno, "status": "respondido", "respondido_em": agora}})
+    p = await db.patients.find_one({"id": f["paciente_id"]}, {"_id": 0})
+    await _avisar_no_app(f["paciente_id"], f"{(user.get('name') or 'Seu nutricionista').split(' ')[0]} respondeu seu feedback da semana {f.get('semana')}. Toque para ver.", "retorno_feedback")
+    return {"ok": True, "nome": (p.get("nome") or "").split(" ")[0]}
+
+
+@api.get("/feedbacks/{fid}/audio")
+async def audio_retorno_nutri(fid: str, user=Depends(require_nutritionist)):
+    f = await db.feedbacks.find_one({"id": fid, "nutricionista_id": user["id"]}, {"_id": 0, "retorno.audio": 1})
+    return {"audio": ((f or {}).get("retorno") or {}).get("audio")}
+
+
+@api.get("/patient/feedbacks/{fid}/audio")
+async def audio_retorno_aluno(fid: str, user=Depends(require_patient)):
+    f = await db.feedbacks.find_one({"id": fid, "paciente_id": user.get("patient_id")}, {"_id": 0, "retorno.audio": 1})
+    return {"audio": ((f or {}).get("retorno") or {}).get("audio")}
+
+
+@api.get("/patients/{pid}/feedbacks")
+async def feedbacks_do_paciente(pid: str, user=Depends(require_nutritionist)):
+    if not await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 1}):
+        raise HTTPException(404, "Paciente não encontrado")
+    return await db.feedbacks.find({"paciente_id": pid}, {"_id": 0, "fotos": 0, "retorno.audio": 0}).sort("semana_ref", -1).to_list(60)
+
+
+@api.get("/duvidas")
+async def duvidas_encaminhadas(user=Depends(require_nutritionist)):
+    rows = await db.duvidas.find({"nutricionista_id": user["id"], "respondida": False}, {"_id": 0}).sort("criado_em", -1).to_list(50)
+    nomes = {p["id"]: p.get("nome") async for p in db.patients.find({"id": {"$in": [r["paciente_id"] for r in rows]}}, {"_id": 0, "id": 1, "nome": 1})}
+    for r in rows:
+        r["nome"] = nomes.get(r["paciente_id"])
+    return rows
+
+
+class RespostaDuvidaIn(BaseModel):
+    texto: str = Field(min_length=1, max_length=2000)
+
+
+@api.post("/duvidas/{did}/responder")
+async def responder_duvida(did: str, payload: RespostaDuvidaIn, user=Depends(require_nutritionist)):
+    d = await db.duvidas.find_one({"id": did, "nutricionista_id": user["id"]}, {"_id": 0})
+    if not d:
+        raise HTTPException(404, "Dúvida não encontrada")
+    await db.duvidas.update_one({"id": did}, {"$set": {"respondida": True, "resposta": payload.texto, "respondida_em": iso(now_utc())}})
+    pu = await db.users.find_one({"role": "patient", "patient_id": d["paciente_id"]}, {"_id": 0, "id": 1})
+    await db.patient_messages.insert_one({"id": str(uuid.uuid4()), "session_id": f"patient-{pu['id']}" if pu else f"patient-pending-{d['paciente_id']}",
+                                          "patient_id": d["paciente_id"], "role": "assistant", "kind": "resposta_duvida",
+                                          "content": f"{(user.get('name') or '').split(' ')[0]} respondeu: {payload.texto}", "pergunta": d.get("pergunta"),
+                                          "created_at": iso(now_utc())})
+    return {"ok": True}
+
+
 # ── Painel "o que fazer hoje" (ajuste pain1 do Rogério) ─────────────────────
 _PASSO_DA_ETAPA = {
     "ANAMNESE_COMPLETA": "agendar a consulta", "CONSULTA_AGENDADA": "conferir o formulário antes da consulta",
@@ -2758,6 +4015,10 @@ async def painel(user=Depends(require_nutritionist)):
     async for a in db.drhouse_exam_analyses.find({"nutricionista_id": nid}, {"_id": 0, "paciente_id": 1, "created_at": 1}):
         if str(a["created_at"]) > str(house.get(a["paciente_id"], "")):
             house[a["paciente_id"]] = a["created_at"]
+    exame_app = {}  # cli0: exame novo enviado pelo app
+    async for ex in db.exams.find({"paciente_id": {"$in": list(por_id)}, "origem": "app"}, {"_id": 0, "paciente_id": 1, "created_at": 1}):
+        if str(ex["created_at"]) > str(exame_app.get(ex["paciente_id"], "")):
+            exame_app[ex["paciente_id"]] = ex["created_at"]
     plano_em = {}
     async for pl in db.planos_manuais.find({"paciente_id": {"$in": list(por_id)}}, {"_id": 0, "paciente_id": 1, "atualizado_em": 1, "criado_em": 1}):
         t = str(pl.get("atualizado_em") or pl.get("criado_em") or "")
@@ -2781,6 +4042,8 @@ async def painel(user=Depends(require_nutritionist)):
             add(p, "sem_plano", "Consulta feita sem plano entregue", "prescricao", uc)
         if house.get(p["id"]):
             add(p, "exame", "Exame analisado pelo Dr. House", "exames", house[p["id"]])
+        if exame_app.get(p["id"]):
+            add(p, "exame_app", "Exame novo enviado pelo app", "exames", exame_app[p["id"]])
         ul = ult_lembrete.get(p["id"])
         if ul and not (ultima_resp.get(p["id"]) and str(ultima_resp[p["id"]]) > str(ul)):
             dias = (agora - datetime.fromisoformat(str(ul))).days
@@ -2880,6 +4143,13 @@ async def list_patients(user=Depends(get_current_user)):
         r["ultima_consulta"] = ultima.get(r["id"])
         r["proxima_consulta"] = proxima.get(r["id"])
         r["plano"] = situacao_plano(r.get("assinatura"), 7, hoje)
+    # crm1: serviço, vencimento, etapa do funil de clientes e próxima ação
+    if user.get("role") != "patient":
+        crm_por_id = {x["id"]: x for x in await _crm_linhas(user["id"])}
+        for r in rows:
+            c = crm_por_id.get(r["id"]) or {}
+            r.update({"servico": c.get("servico"), "vence_em": c.get("vence_em"), "etapa_crm": c.get("etapa"),
+                      "etapa_crm_rotulo": c.get("etapa_rotulo"), "proxima_acao": c.get("proxima_acao")})
     return rows
 
 
@@ -3013,7 +4283,8 @@ async def get_patient(pid: str, user=Depends(get_current_user)):
     anam_v2 = await _anamnese_principal(pid)
     return {"patient": p, "anamneses": anam, "anamnese_v2": anam_v2 or {},
             "consultations": consultas, "evaluations": avals, "meal_plans": plans,
-            "ai_analyses": analyses, "exams": exams, "recordatorios": recs}
+            "ai_analyses": analyses, "exams": exams, "recordatorios": recs,
+            "ajustes_total": await db.plano_ajustes.count_documents({"paciente_id": pid})}
 
 @api.post("/patients/{pid}/evaluations")
 async def add_evaluation(pid: str, payload: EvaluationIn, user=Depends(get_current_user)):
@@ -3121,6 +4392,7 @@ async def create_consultation(payload: ConsultationCreateIn, user=Depends(requir
         "tipo": payload.tipo,
         "status": payload.status,
         "observacoes": payload.observacoes,
+        "modalidade": payload.modalidade,
         "created_at": iso(now_utc()),
     }
     await db.consultations.insert_one(doc)
@@ -3916,6 +5188,11 @@ async def _donato_clinical_context(p: dict, payload: DonatoDraftIn, scaffold: di
         "protocolos_sugeridos_pelo_sistema": scaffold.get("protocolos_aplicados"),
         # don1: substituições pelas Listas de substituição / grupos do nutricionista
         "listas_de_substituicao_do_nutricionista": await _listas_para_donatto(p.get("nutricionista_id")),
+        # hist1: o Donatto lê o histórico de ajustes antes de sugerir (não repetir o que não funcionou)
+        "historico_de_ajustes": [{"versao": f"v{a['versao']}", "data": a["criado_em"][:10], "kcal": round(a.get("kcal") or 0),
+                                  "motivos": a.get("motivos"), "mudancas": [f"{m['campo']}: {m.get('de') or ''} → {m['para']}" for m in (a.get("mudancas") or [])][:8],
+                                  "peso": (a.get("dados_momento") or {}).get("peso"), "pct_gordura": (a.get("dados_momento") or {}).get("pct_gordura")}
+                                 for a in await db.plano_ajustes.find({"paciente_id": p["id"]}, {"_id": 0, "snapshot": 0}).sort("versao", -1).to_list(10)],
         "dados_pendentes": scaffold.get("dados_pendentes"),
     }
 
@@ -4358,7 +5635,7 @@ async def patient_me(user=Depends(require_patient)):
     if not p:
         raise HTTPException(404, "Paciente não encontrado")
     return {"user": {"id": user["id"], "email": user["email"], "name": user["name"], "role": "patient"},
-            "patient": _patient_summary(p)}
+            "patient": _patient_summary(p), "modulos": crm_mod.modulos_de(p), "servico": crm_mod.servico_de(p)}
 
 @api.get("/patient/diet")
 async def patient_diet(user=Depends(require_patient)):
@@ -5570,11 +6847,16 @@ async def preview_composicao(payload: EvaluationV2In, user=Depends(require_nutri
 
 
 # ── Fotos por avaliação (frente, lado e costas) ─────────────────────────────
-_POSES_FOTO = ("frente", "lado", "costas")
+_POSES_FOTO = ("frente", "costas", "lado_direito", "lado_esquerdo")  # "lado" antigo = lado direito
+
+
+def _poses_iguais(pose: str) -> list:
+    """A foto antiga "lado" e a nova "lado_direito" são a mesma posição (trocar uma apaga a outra)."""
+    return ["lado", "lado_direito"] if pose in ("lado", "lado_direito") else [pose]
 
 
 class FotoAvaliacaoIn(BaseModel):
-    pose: Literal["frente", "lado", "costas"]
+    pose: Literal["frente", "costas", "lado_direito", "lado_esquerdo", "lado"]
     data_url: str
 
 
@@ -5597,7 +6879,7 @@ async def salvar_foto_avaliacao(pid: str, eid: str, payload: FotoAvaliacaoIn, us
         raise HTTPException(400, "Envie uma imagem de até 3 MB")
     doc = {"id": str(uuid.uuid4()), "paciente_id": pid, "avaliacao_id": eid, "pose": payload.pose,
            "data_url": payload.data_url, "enviado_em": iso(now_utc())}
-    await db.avaliacao_fotos.delete_many({"paciente_id": pid, "avaliacao_id": eid, "pose": payload.pose})
+    await db.avaliacao_fotos.delete_many({"paciente_id": pid, "avaliacao_id": eid, "pose": {"$in": _poses_iguais(payload.pose)}})
     await db.avaliacao_fotos.insert_one(dict(doc))
     return doc
 
@@ -5607,7 +6889,7 @@ async def apagar_foto_avaliacao(pid: str, eid: str, pose: str, user=Depends(requ
     p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]})
     if not p:
         raise HTTPException(404, "Paciente não encontrado")
-    await db.avaliacao_fotos.delete_many({"paciente_id": pid, "avaliacao_id": eid, "pose": pose})
+    await db.avaliacao_fotos.delete_many({"paciente_id": pid, "avaliacao_id": eid, "pose": {"$in": _poses_iguais(pose)}})
     return {"ok": True}
 
 
@@ -8517,6 +9799,7 @@ async def startup():
     await db.whatsapp_mensagens.create_index([("patient_id", 1), ("created_at", -1)])
     await db.whatsapp_mensagens.create_index("wa_id", sparse=True)
     await db.reservas.create_index([("nutricionista_id", 1), ("data_hora", 1)])
+    await db.plano_ajustes.create_index([("paciente_id", 1), ("versao", -1)])
     await db.pagamentos.create_index([("nutricionista_id", 1), ("data_pagamento", -1)])
     await db.pagamentos.create_index("paciente_id")
     await db.consultations.create_index("nutricionista_id")
@@ -8541,6 +9824,12 @@ async def startup():
     await db.drhouse_exam_analyses.create_index([("paciente_id", 1), ("created_at", -1)])
     await db.orientacoes_nutricionais.create_index([("nutricionista_id", 1), ("atualizado_em", -1)])
     await db.orientacoes_nutricionais.create_index([("nutricionista_id", 1), ("categoria", 1)])
+    await db.crm_eventos.create_index([("nutricionista_id", 1), ("criado_em", -1)])
+    await db.feedbacks.create_index([("paciente_id", 1), ("criado_em", -1)])
+    await db.feedbacks.create_index([("nutricionista_id", 1), ("semana_ref", 1)])
+    await db.refeicao_registros.create_index([("paciente_id", 1), ("data", 1), ("idx", 1)])
+    await db.agua_registros.create_index([("paciente_id", 1), ("data", 1)])
+    await db.duvidas.create_index([("nutricionista_id", 1), ("respondida", 1)])
     await db.planos_manuais_historico.create_index([("plano_id", 1), ("criado_em", -1)])
     await db.exames_manuais.create_index([("paciente_id", 1), ("data_coleta", -1)])
     # base de alimentos = TABELA ENXUTA (grava e arquiva o resto, uma vez por versao)

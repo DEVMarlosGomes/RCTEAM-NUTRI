@@ -7,7 +7,7 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
 import { CalendarPlus, MessageCircle, Send } from "lucide-react";
-import { Activity, Brain, Utensils, FileText, Sparkles, ArrowDown, ArrowUp, Minus, Printer, FlaskConical, Upload, Trash2, Download, BellRing, Zap, ClipboardList, Plus, ChevronDown, ChevronRight, Save, X, Scale, Edit2, Search, Loader2, PieChart } from "lucide-react";
+import { Activity, Brain, Utensils, FileText, Sparkles, ArrowDown, ArrowUp, Minus, Printer, FlaskConical, Upload, Trash2, Download, BellRing, Zap, ClipboardList, Plus, ChevronDown, ChevronRight, Save, X, Scale, Edit2, Search, Loader2, PieChart, History } from "lucide-react";
 import { toast } from "sonner";
 import NudgeManager from "@/components/evonut/NudgeManager";
 import Antropometria from "@/components/evonut/Antropometria";
@@ -22,6 +22,9 @@ import SeletorObjetivos from "@/components/evonut/SeletorObjetivos";
 import FormularioStatus from "@/components/evonut/FormularioStatus";
 import DrHouseResultado from "@/components/evonut/DrHouseResultado";
 import Comparativo from "@/components/evonut/Comparativo";
+import AjustesHistorico from "@/components/evonut/AjustesHistorico";
+import ServicoContratado from "@/components/evonut/crm/ServicoContratado";
+import { ServicoTag } from "@/components/evonut/crm/servico";
 
 // Abas numa linha só, numeradas na ordem do atendimento (ajuste pac1 do Rogério).
 const TABS = [
@@ -32,6 +35,7 @@ const TABS = [
   { k: "gasto", l: "Gasto", icon: Zap },
   { k: "macros", l: "Macros", icon: PieChart },
   { k: "plano", l: "Prescrição", icon: Utensils },
+  { k: "ajustes", l: "Ajustes", icon: History },
   { k: "lembretes", l: "Lembretes", icon: BellRing },
   { k: "comparativo", l: "Comparativo", icon: Sparkles },
 ];
@@ -109,7 +113,7 @@ export default function PacienteDetalhe() {
             <button key={t.k} role="tab" aria-selected={tab === t.k} data-testid={`tab-${t.k}`} onClick={() => setTab(t.k)}
               className={`relative shrink-0 inline-flex items-center gap-1.5 h-12 px-2.5 text-[13.5px] transition-colors duration-150 ${tab === t.k ? "text-white font-medium" : "text-gray-400 hover:text-gray-100"}`}>
               <span className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold tabular ${tab === t.k ? "bg-rc-blue text-black" : "bg-white/[0.06] text-gray-400"}`}>{n + 1}</span>
-              {t.l}
+              {t.l}{t.k === "ajustes" && d.ajustes_total ? ` · ${d.ajustes_total}` : ""}
               <span aria-hidden className={`absolute left-2 right-2 -bottom-px h-[2px] rounded-full bg-rc-blue transition-transform duration-200 ease-out origin-center ${tab === t.k ? "scale-x-100" : "scale-x-0"}`} />
             </button>
           ))}
@@ -128,6 +132,7 @@ export default function PacienteDetalhe() {
       {tab === "recordatorio" && <RecordatorioDia d={d} reload={reload} onIrPrescricao={() => { setTab("plano"); window.scrollTo({ top: 0, behavior: "smooth" }); }} />}
       {tab === "lembretes" && <NudgeManager patientId={d.patient.id} />}
       {tab === "comparativo" && <Comparativo d={d} />}
+      {tab === "ajustes" && <AjustesHistorico d={d} onMudou={reload} />}
       </div>
     </NutriLayout>
   );
@@ -136,6 +141,7 @@ export default function PacienteDetalhe() {
 /** Linha do cabeçalho (ajuste pac1): última/próxima consulta, situação do plano, evolução desde a 1ª avaliação e ações rápidas. */
 function ResumoFicha({ d, onPrescricao, reload }) {
   const p = d.patient;
+  const [servicoAberto, setServicoAberto] = useState(false);
   const agora = new Date().toISOString().slice(0, 16);
   const consultas = (d.consultations || []).filter((c) => c.data_hora && !/CANCEL/i.test(c.status || "")).map((c) => String(c.data_hora));
   const ultima = consultas.filter((x) => x.slice(0, 16) < agora).sort().pop();
@@ -169,7 +175,12 @@ function ResumoFicha({ d, onPrescricao, reload }) {
     <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-white/[0.05] pt-3 sm:flex sm:flex-wrap sm:items-end sm:gap-x-6" data-testid="resumo-ficha">
       {item("Última consulta", fmtData(ultima))}
       {item("Próxima consulta", fmtData(proxima))}
-      {item("Plano", plano[0], plano[1])}
+      <button type="button" onClick={() => setServicoAberto(true)} className="min-w-0 text-left hover:opacity-80" data-testid="abrir-servico" title="Serviço contratado">
+        <div className="text-[10.5px] uppercase tracking-[0.14em] text-gray-500">Serviço · plano</div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">{p.servico?.tipo ? <ServicoTag servico={p.servico.tipo} /> : <span className="text-[12.5px] text-rc-blueLight underline">definir serviço</span>}
+          <span className={`text-[13.5px] font-medium tabular ${plano[1]}`}>{plano[0]}</span></div>
+      </button>
+      {servicoAberto && <ServicoContratado paciente={p} onFechar={() => setServicoAberto(false)} onSalvo={() => reload?.()} />}
       <div className="col-span-2 sm:col-span-1 min-w-0">{item("Desde a 1ª avaliação", avs.length >= 2 ? `peso ${sinal(dPeso, "kg")} · massa magra ${sinal(dMM, "kg")}` : "—")}</div>
       <div className="col-span-2 flex flex-wrap gap-1.5 sm:col-span-1 sm:ml-auto">
         {zap && <a href={zap} target="_blank" rel="noopener noreferrer" className="rc-btn-ghost h-9 text-[12.5px]"><MessageCircle className="h-4 w-4" /> WhatsApp</a>}
@@ -2354,8 +2365,15 @@ function ExamesPDF({ d, reload }) {
                       <div className="font-semibold text-sm truncate">{ex.file_name}</div>
                       <div className="text-[11px] text-gray-500 mt-0.5">
                         {new Date(ex.created_at).toLocaleString("pt-BR")}
-                        {ex.origem === "pre_consulta" && <span className="ml-1.5 text-rc-blue">· enviado pelo paciente</span>}
+                        <span className={`ml-1.5 ${ex.origem === "app" ? "text-rc-amber" : ex.origem === "pre_consulta" ? "text-rc-blue" : ""}`}>
+                          · {ex.origem === "pre_consulta" ? "Avaliação inicial (formulário)" : ex.origem === "app" ? "Exame novo · enviado pelo app" : "Enviado por você"}
+                        </span>
                       </div>
+                      {ex.anexo_id && (
+                        <span role="link" tabIndex={0} onClick={(e) => { e.stopPropagation(); abrirAnexo(d.patient.id, ex.anexo_id).catch(() => toast.error("Não foi possível abrir o arquivo.")); }}
+                          onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); abrirAnexo(d.patient.id, ex.anexo_id); } }}
+                          className="mt-1 inline-block text-[11.5px] text-rc-blueLight underline">Abrir arquivo</span>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {(ex.markers || []).slice(0, 3).map((m, i) => (
