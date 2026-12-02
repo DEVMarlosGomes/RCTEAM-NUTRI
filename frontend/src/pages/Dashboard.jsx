@@ -29,6 +29,21 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const [dados, setDados] = useState(null);
   const [etapaAberta, setEtapaAberta] = useState(null);
+  // pain1: lead parado → "Enviar proposta" (WhatsApp com o link para escolher o horário e pagar) ou "Enviar formulário"
+  const enviarProposta = async (p) => {
+    try {
+      const { data } = await api.post(`/patients/${p.paciente_id}/formulario/enviar`, { tipo: "inicial" });
+      const link = `${window.location.origin}/agendar/${data.token}`;
+      const fone = String(p.telefone || "").replace(/\D/g, "");
+      const zapP = fone ? `https://wa.me/${fone.length <= 11 ? `55${fone}` : fone}` : null;
+      const msg = `Oi, ${(p.nome || "").split(" ")[0]}! Passando para te mandar as condições: escolha o melhor horário e garanta sua vaga por aqui: ${link}. Se tiver dúvida, é só me chamar.`;
+      if (zapP) window.open(`${zapP}?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+      else { try { await navigator.clipboard.writeText(msg); } catch { /* sem área de transferência */ } }
+      await api.post(`/patients/${p.paciente_id}/pendencias/resolver`, { tipo: p.tipo });
+      toast.success(zapP ? "Proposta aberta no WhatsApp." : "Sem telefone: mensagem copiada.");
+      carregar();
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
+  };
   const carregar = useCallback(() => api.get("/painel").then((r) => setDados(r.data)).catch(() => setDados({ hoje: [], pendencias: [], jornada: [], mes: {}, proximos_passos: [] })), []);
   useEffect(() => { carregar(); }, [carregar]);
 
@@ -109,6 +124,7 @@ export default function Dashboard() {
                     <li key={`${p.paciente_id}-${p.tipo}`} className="flex flex-wrap items-center gap-3 py-2.5" data-testid={`pendencia-${p.tipo}`}>
                       <Ic className={`h-4 w-4 shrink-0 ${COR_PEND[p.tipo] || "text-rc-blueLight"}`} />
                       <span className="min-w-0 flex-1 text-[13.5px]"><Link to={`/pacientes/${p.paciente_id}`} className="font-semibold text-white hover:underline">{p.nome}</Link> <span className="text-gray-400">· {p.texto}</span></span>
+                      {p.acao === "proposta" && <button type="button" onClick={() => enviarProposta(p)} className="rc-btn-lista h-9 text-[12.5px]" data-testid="enviar-proposta">Enviar proposta</button>}
                       <button type="button" onClick={() => agir(p)} className="rc-btn-lista h-9 text-[12.5px]">{ROTULO_ACAO[p.acao] || "Abrir"}</button>
                       <button type="button" onClick={() => resolver(p)} className="rc-btn-ghost h-8 text-[12px]" title="Marcar como resolvida" aria-label="Resolvida"><Check className="h-3.5 w-3.5" /></button>
                     </li>

@@ -3914,8 +3914,27 @@ async def _donato_clinical_context(p: dict, payload: DonatoDraftIn, scaffold: di
         "anamnese": anamnese or None,
         "exames_laboratoriais": _drhouse_lotes_payload([lote]) if lote else None,
         "protocolos_sugeridos_pelo_sistema": scaffold.get("protocolos_aplicados"),
+        # don1: substituições pelas Listas de substituição / grupos do nutricionista
+        "listas_de_substituicao_do_nutricionista": await _listas_para_donatto(p.get("nutricionista_id")),
         "dados_pendentes": scaffold.get("dados_pendentes"),
     }
+
+
+async def _listas_para_donatto(nid: Optional[str]) -> list:
+    """Grupos e listas de substituição do nutricionista (ids e nomes) para o Donatto montar os "OU"."""
+    if not nid:
+        return []
+    saida = []
+    grupos = await _grupos_do_nutri(nid)
+    ids = {str(o.get("alimento_id")) for g in grupos for o in g.get("opcoes", [])}
+    async for l in db.listas_substituicao.find({"nutricionista_id": nid}, {"_id": 0, "nome": 1, "alimentos": 1}):
+        ids |= {str(a.get("alimento_id")) for a in (l.get("alimentos") or []) if a.get("alimento_id")}
+    nomes = {d["id"]: d.get("nome") async for d in db.alimentos.find({"id": {"$in": list(ids)}}, {"_id": 0, "id": 1, "nome": 1})}
+    for g in grupos:
+        saida.append({"grupo": g.get("nome"), "criterio": g.get("criterio"), "alimentos": [{"id": str(o["alimento_id"]), "nome": nomes.get(str(o["alimento_id"]))} for o in g.get("opcoes", []) if nomes.get(str(o.get("alimento_id")))]})
+    async for l in db.listas_substituicao.find({"nutricionista_id": nid}, {"_id": 0, "nome": 1, "alimentos": 1}):
+        saida.append({"grupo": l.get("nome"), "alimentos": [{"id": str(a["alimento_id"]), "nome": nomes.get(str(a["alimento_id"]))} for a in (l.get("alimentos") or []) if nomes.get(str(a.get("alimento_id")))]})
+    return [x for x in saida if x["alimentos"]]
 
 
 async def _donato_generate_with_gemini(p: dict, payload: DonatoDraftIn, scaffold: dict) -> tuple[dict, dict]:

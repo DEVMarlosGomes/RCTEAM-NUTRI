@@ -21,6 +21,7 @@ export function alertasDaAnamnese(planas) {
   add("Doenças", [...doencas, planas.doencas_outras].filter(Boolean).join(", "));
   add("Medicação", planas.medicacao);
   add("Alergia / intolerância", planas.alergias);
+  add("Não come / evita", planas.nao_gosta, false);
   add("Esteroides", planas.esteroides);
   if (planas.gestante_lactante === "Sim") a.push({ rotulo: "Gestante ou amamentando", valor: "Sim", grave: true });
   const sono = (Array.isArray(planas.sono) ? planas.sono : []).filter((x) => !/boa qualidade/i.test(x));

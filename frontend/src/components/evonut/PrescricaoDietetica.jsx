@@ -319,7 +319,6 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
         </div>
         <button type="button" onClick={() => mover(1)} disabled={posicao < 0 || posicao >= planos.length - 1} className="rc-btn-ghost p-1.5 disabled:opacity-25" title="Mover dieta para a direita" aria-label="Mover dieta para a direita"><ChevronRight className="w-5 h-5" /></button>
         <div className="hidden sm:flex items-center gap-1 pl-2 ml-1 border-l border-white/[0.06]">
-          <button type="button" onClick={() => setDonato((v) => !v)} className={`rc-btn-ghost text-[12.5px] ${donato ? "text-rc-blueLight" : ""}`} data-testid="abrir-donatto"><Sparkles className="w-4 h-4" /> Gerar com Dr. Donatto</button>
           <Link to="/configuracoes-dieta" className="rc-btn-ghost p-2" title="Configurações da dieta" aria-label="Configurações da dieta"><Settings2 className="w-4 h-4" /></Link>
         </div>
       </div>
@@ -364,6 +363,7 @@ export default function PrescricaoDietetica({ d, onAbrirAnamnese }) {
               <AcaoTopo titulo="Duplicar dieta" rotulo="Duplicar" onClick={() => setPrompt({ tipo: "duplicar" })}><Copy className="w-5 h-5" /></AcaoTopo>
               <AcaoTopo titulo="Salvar dieta como modelo" rotulo="Salvar modelo" onClick={() => setPrompt({ tipo: "modeloDieta" })}><Star className="w-5 h-5" /></AcaoTopo>
               <AcaoTopo titulo="Preferências do paciente (não come, gosta, rotina)" rotulo="Preferências" onClick={() => gaveta.abrir()} ativo={gaveta.aberta}><Utensils className="w-5 h-5" /></AcaoTopo>
+              <button type="button" onClick={() => setDonato((v) => !v)} className="rc-btn-primary ml-1 h-10 text-[12.5px]" data-testid="abrir-donatto" aria-pressed={donato}>✦ Gerar com Dr. Donatto</button>
             </div>
           </div>
 

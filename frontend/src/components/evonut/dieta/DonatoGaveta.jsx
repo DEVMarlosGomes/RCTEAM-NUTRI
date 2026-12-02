@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 import { escalarSubstitutos, nf0, num, totaisBloco } from "./calculos";
 import { seloPreferencia } from "./PreferenciasGaveta";
+import { useGruposSubstituicao } from "./grupos";
 
 /**
  * Dr. Donatto dentro da Prescrição (ajuste don1).
@@ -35,7 +36,7 @@ export function ajustarRefeicaoAMeta(r, kcal) {
   };
 }
 
-export function conferenciasDoRascunho(draft, kcal, pref) {
+export function conferenciasDoRascunho(draft, kcal, pref, idsDasListas = null) {
   const itens = (draft?.refeicoes || []).flatMap((r) => (r.alimentos || []).filter((a) => a.alimento_id || (a.nome || "").trim()));
   const externos = itens.filter((a) => !a.alimento_id);
   const evitados = [];
@@ -49,11 +50,15 @@ export function conferenciasDoRascunho(draft, kcal, pref) {
     return meta && Math.abs(atual - meta) / meta > 0.05 ? i : null;
   }).filter((i) => i != null);
   const semOu = itens.filter((a) => a.alimento_id && !(a.substitutos || []).length);
+  // substituições pelas Listas de substituição / grupos do Rogério
+  const subs = itens.flatMap((a) => (a.substitutos || []).filter((x) => x.alimento_id));
+  const foraDasListas = idsDasListas ? subs.filter((x) => !idsDasListas.has(String(x.alimento_id))) : [];
   return [
     { ok: externos.length === 0, texto: externos.length ? `${externos.length} alimento(s) de fonte externa` : `Todos os ${itens.length} alimentos são da base` },
     { ok: evitados.length === 0, texto: evitados.length ? `Tem o que o paciente evita: ${[...new Set(evitados)].join(", ")}` : "Nada do que o paciente evita" },
     { ok: foraMeta.length === 0, texto: foraMeta.length ? `${foraMeta.length} refeição(ões) fora da meta (±5%)` : "Metas por refeição dentro de 5%", foraMeta },
     { ok: semOu.length === 0, texto: semOu.length ? `${semOu.length} alimento(s) sem substituição` : "Substituições em todos os alimentos" },
+    ...(idsDasListas ? [{ ok: foraDasListas.length === 0, texto: foraDasListas.length ? `${foraDasListas.length} de ${subs.length} substituição(ões) fora das suas Listas de substituição` : `Substituições pelas suas Listas de substituição (${subs.length})` }] : []),
   ];
 }
 
@@ -81,7 +86,17 @@ export default function DonatoGaveta({ pid, draft, kcalMeta, preferencias, rascu
 
   const kcal = num(kcalMeta) || num(entrada?.kcal_meta);
   const refeicoesApp = (draft?.refeicoes || []).map((r) => ({ nome: r.nome, horario: r.horario, pct: r.meta_pct ?? null }));
-  const confs = useMemo(() => (rascunho ? conferenciasDoRascunho(draft, kcal, preferencias) : []), [rascunho, draft, kcal, preferencias]);
+  // ids dos alimentos das Listas de substituição e dos grupos de substituição do Rogério
+  const { grupos } = useGruposSubstituicao();
+  const [listas, setListas] = useState([]);
+  useEffect(() => { api.get("/dieta/listas-substituicao").then((r) => setListas(r.data || [])).catch(() => {}); }, []);
+  const idsDasListas = useMemo(() => {
+    const ids = new Set();
+    (grupos || []).forEach((g) => (g.opcoes || []).forEach((o) => o.alimento_id && ids.add(String(o.alimento_id))));
+    (listas || []).forEach((l) => (l.alimentos || []).forEach((a) => a.alimento_id && ids.add(String(a.alimento_id))));
+    return ids.size ? ids : null;
+  }, [grupos, listas]);
+  const confs = useMemo(() => (rascunho ? conferenciasDoRascunho(draft, kcal, preferencias, idsDasListas) : []), [rascunho, draft, kcal, preferencias, idsDasListas]);
 
   const gerar = async () => {
     setGerando(true);

@@ -66,7 +66,7 @@ const PLANOS = [
   {
     id: "gold",
     nome: "Consultoria Gold",
-    duracao: "2 meses",
+    duracao: "3 meses",
     destaque: true,
     tagline: "Treino e nutrição integrados pelo mesmo profissional, com suporte VIP.",
     itens: [
@@ -541,7 +541,7 @@ function Planos({ onStart }) {
         <Reveal className="text-center max-w-3xl mx-auto">
           <div className="flex justify-center"><SectionLabel n="08">Planos</SectionLabel></div>
           <h2 className="rc-display text-[clamp(26px,3.4vw,48px)] text-white mt-6">Escolha o seu <span className="text-rc-blue">plano.</span></h2>
-          <p className="text-gray-400 text-[17px] mt-5">Treino, nutrição ou os dois integrados. Mesmo método, 2 meses de acompanhamento com o Rogério.</p>
+          <p className="text-gray-400 text-[17px] mt-5">Treino, nutrição ou os dois integrados. Mesmo método, de 2 a 3 meses de acompanhamento com o Rogério.</p>
         </Reveal>
 
         <div className="mt-14 grid lg:grid-cols-3 gap-5 max-w-md lg:max-w-none mx-auto items-stretch">

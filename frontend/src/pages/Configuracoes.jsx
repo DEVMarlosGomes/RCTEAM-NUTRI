@@ -3,6 +3,7 @@ import NutriLayout from "@/components/evonut/NutriLayout";
 import { api, formatApiError } from "@/lib/evo-api";
 import { toast } from "sonner";
 import { Upload, Save, Download } from "lucide-react";
+import useDietaConfig from "@/components/evonut/dieta/useDietaConfig";
 
 export default function Configuracoes() {
   const [cfg, setCfg] = useState(null);
@@ -94,6 +95,9 @@ export default function Configuracoes() {
           </div>
         </div>
 
+        {/* sb1: modelo de avaliação padrão (RC ou Donatto) também aqui, nas Configurações do rodapé */}
+        <ModeloAvaliacaoPadrao />
+
         {/* Dados profissionais */}
         <div className="evo-card p-6 space-y-4">
           <h3 className="evo-h3">Dados Profissionais</h3>
@@ -141,5 +145,30 @@ export default function Configuracoes() {
         </div>
       </div>
     </NutriLayout>
+  );
+}
+
+
+/** Modelo de avaliação padrão para pacientes novos (mesma configuração de Padrões da dieta). */
+function ModeloAvaliacaoPadrao() {
+  const { config, salvar } = useDietaConfig();
+  const atual = config.modelo_avaliacao_padrao || "rc";
+  const trocar = async (v) => {
+    try { await salvar({ modelo_avaliacao_padrao: v }); toast.success(`Modelo padrão: ${v === "donatto" ? "Donatto" : "RC"}.`); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
+  };
+  return (
+    <div className="evo-card p-6 space-y-3" data-testid="config-modelo-avaliacao">
+      <h3 className="evo-h3">Modelo de avaliação padrão</h3>
+      <p className="text-[13px] text-gray-400">Vale para todo paciente novo (Antropometria e Gasto Energético). Na ficha dá para trocar por paciente.</p>
+      <div role="radiogroup" aria-label="Modelo de avaliação padrão" className="grid gap-2 sm:grid-cols-2">
+        {[["rc", "RC", "Planilha atual: um protocolo de dobras, equação de TMB e calculadora do GET"], ["donatto", "Donatto", "Todos os protocolos, % de gordura alvo, IOM/EER e massa muscular"]].map(([k, rot, desc]) => (
+          <button key={k} type="button" role="radio" aria-checked={atual === k} onClick={() => trocar(k)}
+            className={`p-4 text-left ring-1 ${atual === k ? "bg-rc-blue/15 ring-rc-blue" : "bg-white/[0.03] ring-white/[0.08] hover:ring-white/20"}`}>
+            <div className="font-semibold text-white">{rot}</div><div className="mt-1 text-[12.5px] text-gray-400">{desc}</div>
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }

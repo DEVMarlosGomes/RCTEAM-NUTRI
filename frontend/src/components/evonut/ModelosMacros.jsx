@@ -17,13 +17,13 @@ export const MODELOS_MACROS = {
   reducao: [
     { id: "keto", nome: "Keto", kcal: fx(20, 35, 30), ptn: { tipo: "pct", ...fx(25, 25, 25) }, cho: { tipo: "pct", ...fx(10, 10, 10) }, lip: { tipo: "restante" } },
     { id: "hipo", nome: "Hipocalórica", kcal: fx(20, 25, 22), ptn: { tipo: "gkg", ...fx(2, 2, 2) }, lip: { tipo: "gkg", ...fx(0.8, 0.8, 0.8) }, cho: { tipo: "restante" } },
-    { id: "333", nome: "33:33:33", kcal: fx(30, 40, 30), ptn: { tipo: "pct", ...fx(33, 33, 33) }, cho: { tipo: "pct", ...fx(33, 33, 33) }, lip: { tipo: "restante" } },
+    { id: "333", nome: "33:33:33", kcal: fx(30, 40, 30), ptn: { tipo: "pct", ...fx(33, 33, 33) }, cho: { tipo: "pct", ...fx(33, 33, 33) }, lip: { tipo: "pct", ...fx(33, 33, 33) } },
     { id: "321", nome: "3:2:1", kcal: null, cho: { tipo: "gkg", ...fx(3, 3, 3) }, ptn: { tipo: "gkg", ...fx(2, 2, 2) }, lip: { tipo: "gkg", ...fx(1, 1, 1) } },
     { id: "low", nome: "Low Carb", kcal: fx(20, 40, 30), ptn: { tipo: "gkg", ...fx(2.5, 3, 2.5) }, cho: { tipo: "gkg", ...fx(1, 2, 1.5) }, lip: { tipo: "restante" } },
   ],
   ganho: [
     { id: "normo", nome: "Normocalórica", kcal: fx(30, 35, 32), ptn: { tipo: "gkg", ...fx(1.5, 1.8, 1.6) }, cho: { tipo: "pct", ...fx(40, 50, 45) }, lip: { tipo: "restante" } },
-    { id: "hchp", nome: "High Carb + High Protein", kcal: fx(40, 60, 45), ptn: { tipo: "gkg", ...fx(2.5, 3, 2.5) }, lip: { tipo: "pct", ...fx(20, 20, 20) }, cho: { tipo: "restante" } },
+    { id: "hchp", nome: "High Carb + High Protein", kcal: fx(40, 60, 45), ptn: { tipo: "gkg", ...fx(2.5, 3, 2.5) }, lip: { tipo: "pct", ...fx(20, 20, 20) }, cho: { tipo: "restante", alvo: [60, 70] } },
     { id: "442", nome: "40:40:20", kcal: fx(30, 50, 40), ptn: { tipo: "pct", ...fx(40, 40, 40) }, cho: { tipo: "pct", ...fx(40, 40, 40) }, lip: { tipo: "restante" } },
   ],
 };
@@ -63,9 +63,14 @@ export function calcularModelo(modelo, peso, meta, valores = {}) {
 }
 
 /** Faixas de referência do Rogério (foto "Informações adicionais"). */
-function alertas(objetivo, res) {
+function alertas(objetivo, res, modelo) {
   const l = Object.fromEntries(res.linhas.map((x) => [x.k, x]));
   const out = [];
+  // faixa-alvo do próprio modelo para o macro "restante" (ex.: High Carb + High Protein: CHO 60–70%)
+  MACROS.forEach((k) => {
+    const alvo = modelo?.[k]?.alvo;
+    if (alvo && (l[k].pct < alvo[0] - 0.5 || l[k].pct > alvo[1] + 0.5)) out.push(`${NOME[k]} ${fmt(l[k].pct)}% fora da faixa do modelo (${alvo[0]}–${alvo[1]}%): ajuste a proteína ou as calorias`);
+  });
   const [pmin, pmax] = objetivo === "ganho" ? [1.6, 2.2] : [2.3, 3.5];
   if (l.ptn.gkg < pmin || l.ptn.gkg > pmax) out.push(`Proteína ${fmt(l.ptn.gkg, 1)} g/kg fora de ${fmt(pmin, 1)}–${fmt(pmax, 1)} g/kg (${objetivo === "ganho" ? "hipertrofia" : "dietas restritivas"})`);
   const [cmin, cmax] = objetivo === "ganho" ? [3, 7] : [1, 5];
@@ -204,9 +209,9 @@ export default function ModelosMacros({ peso, meta, get, objetivoPaciente, fase,
               <li>CHO restritas: 1–4 (estética), 2–5 (fisiculturistas), 5–8 g/kg (performance)</li>
               <li>LIP: 15–30% do VET</li>
             </ul>
-            {!res.erro && alertas(objetivo, res).length > 0 && (
+            {!res.erro && alertas(objetivo, res, modelo).length > 0 && (
               <div className="mt-3 space-y-1.5" data-testid="alertas-modelo">
-                {alertas(objetivo, res).map((a) => <p key={a} className="flex gap-1.5 text-rc-amber"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{a}</p>)}
+                {alertas(objetivo, res, modelo).map((a) => <p key={a} className="flex gap-1.5 text-rc-amber"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{a}</p>)}
               </div>
             )}
           </aside>
