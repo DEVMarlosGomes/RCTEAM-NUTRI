@@ -6,15 +6,15 @@ from datetime import date, timedelta
 from typing import Optional
 
 SERVICOS = {
-    "nutricao": {"nome": "Nutrição", "plano": "Consultoria nutricional", "periodo": "bimestral", "dias": 60,
+    "nutricao": {"nome": "Nutrição", "plano": "Consultoria Nutrition", "periodo": "bimestral", "dias": 60,
                  "modulos": ["dieta", "feedback_nutricional"]},
-    "gold": {"nome": "Gold", "plano": "Consultoria Gold", "periodo": "trimestral", "dias": 90,
+    "gold": {"nome": "Gold", "plano": "Consultoria Fitness Gold", "periodo": "trimestral", "dias": 90,
              "modulos": ["dieta", "treino", "feedback_completo"]},
-    "treino": {"nome": "Treino", "plano": "Consultoria de treino", "periodo": "bimestral", "dias": 60,
+    "treino": {"nome": "Treino", "plano": "Consultoria Training", "periodo": "bimestral", "dias": 60,
                "modulos": ["treino", "feedback_treino"]},
 }
-# "Consultoria Gold" ou "Personal Gold" (para não confundir com o personal presencial)
-NOMES_GOLD = ["Consultoria Gold", "Personal Gold"]
+# nome do site: "Consultoria Fitness Gold"; "Consultoria Gold" e "Personal Gold" continuam aceitos
+NOMES_GOLD = ["Consultoria Fitness Gold", "Consultoria Gold", "Personal Gold"]
 MODULOS = {"dieta": "Dieta", "treino": "Treino", "feedback_nutricional": "Feedback nutricional",
            "feedback_completo": "Feedback completo (com bloco de treino)", "feedback_treino": "Feedback de treino"}
 DIAS_SEMANA = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]  # date.weekday()
@@ -52,7 +52,7 @@ def servico_de(p: dict) -> Optional[str]:
     plano = str((p.get("assinatura") or {}).get("plano") or "").lower()
     if "gold" in plano:
         return "gold"
-    if "treino" in plano or "personal" in plano:
+    if "treino" in plano or "training" in plano or "personal" in plano:
         return "treino"
     if plano:
         return "nutricao"
@@ -165,7 +165,7 @@ def mensagem_renovacao(p: dict, tipo: Optional[str], dias: Optional[int], result
     if conquista:
         partes.append(f"Em {meses} foram {' com '.join(conquista)}!")
     if sugerir_gold and tipo != "gold":
-        partes.append("Para o próximo ciclo, que tal subir para a Consultoria Gold? Dieta e treino juntos, com feedback completo toda semana.")
+        partes.append("Para o próximo ciclo, que tal subir para a Consultoria Fitness Gold? Treino e dieta juntos, com acompanhamento completo toda semana.")
     else:
         partes.append(f"Quer garantir {proximo}?")
     return " ".join(partes)

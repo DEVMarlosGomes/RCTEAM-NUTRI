@@ -538,9 +538,10 @@ AGENT_DEFAULTS = {
             "OBJETIVO: entender o que a pessoa quer (emagrecer, ganhar massa, saúde, performance), se prefere online ou presencial "
             "e se quer treino, dieta ou os dois; então indicar o plano certo, passar valores e condições e levar ao agendamento.\n\n"
             "PLANOS E VALORES (o Rogério edita esta parte em Agentes IA):\n"
-            "- Consultoria Gold: treino + dieta integrados, 3 meses, app com treino e plano alimentar, suporte VIP no WhatsApp. Valor: A DEFINIR.\n"
-            "- Nutrition e Training: treino + nutrição, 2 meses. Valor: A DEFINIR.\n"
-            "- Personal presencial: aulas presenciais com o Rogério. Valor e horários: A DEFINIR.\n"
+            "- Consultoria Fitness Gold: treino + dieta integrados, 3 meses, app com treino e plano alimentar, acompanhamento semanal, suporte no WhatsApp. Valor: A DEFINIR.\n"
+            "- Consultoria Nutrition: plano alimentar personalizado com substituições, 2 meses, acompanhamento semanal. Valor: A DEFINIR.\n"
+            "- Consultoria Training: treino no app com vídeo de cada exercício, 2 meses, acompanhamento semanal. Valor: A DEFINIR.\n"
+            "- Atendimento presencial (personal na academia): pacotes Silver 12 aulas (mais vendido), Gold 30 aulas, Diamond 50 aulas. Valor e horários: A DEFINIR.\n"
             "Condições: Pix ou cartão. A consulta inicial só é marcada após o pagamento.\n"
             "Preço só se passa aqui no WhatsApp (o site não mostra valores).\n\n"
             "PERGUNTAS FREQUENTES:\n"
@@ -3840,7 +3841,7 @@ async def rascunho_retorno(fid: str, payload: RascunhoRetornoIn, user=Depends(re
         raise HTTPException(404, "Feedback não encontrado")
     p = await db.patients.find_one({"id": f["paciente_id"]}, {"_id": 0, "nome": 1, "objetivo": 1, "fase_treino": 1, "servico": 1, "assinatura": 1})
     if payload.agente == "belmiro" and crm_mod.servico_de(p) not in ("gold", "treino"):
-        raise HTTPException(400, "O Belmiro responde treino só para Consultoria Gold e Consultoria de Treino.")
+        raise HTTPException(400, "O Belmiro responde treino só para a Consultoria Fitness Gold e a Consultoria Training.")
     anteriores = [x async for x in db.feedbacks.find({"paciente_id": f["paciente_id"], "semana_ref": {"$lt": f["semana_ref"]}},
                                                       {"_id": 0, "semana": 1, "aderencia": 1, "treinos": 1, "peso": 1}).sort("semana_ref", -1).limit(3)]
     dados = json.dumps({"aluno": (p.get("nome") or "").split(" ")[0], "objetivo": p.get("objetivo"), "fase": p.get("fase_treino"),

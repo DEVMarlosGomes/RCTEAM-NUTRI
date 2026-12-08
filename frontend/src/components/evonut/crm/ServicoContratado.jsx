@@ -17,7 +17,7 @@ export default function ServicoContratado({ paciente, onFechar, onSalvo }) {
   const sv = paciente.servico || {};
   const a = paciente.assinatura || {};
   const [tipo, setTipo] = useState(sv.tipo || (/gold/i.test(a.plano || "") ? "gold" : /treino/i.test(a.plano || "") ? "treino" : "nutricao"));
-  const [nomeGold, setNomeGold] = useState(sv.plano_nome === "Personal Gold" ? "Personal Gold" : "Consultoria Gold");
+  const [nomeGold, setNomeGold] = useState(["Consultoria Gold", "Personal Gold"].includes(sv.plano_nome) ? sv.plano_nome : "Consultoria Fitness Gold");
   const [inicio, setInicio] = useState(String(a.inicio || hojeISO()).slice(0, 10));
   const [fim, setFim] = useState(a.vencimento ? String(a.vencimento).slice(0, 10) : "");
   const [fimManual, setFimManual] = useState(!!a.vencimento);

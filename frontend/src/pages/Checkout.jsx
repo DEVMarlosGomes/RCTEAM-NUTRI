@@ -9,6 +9,9 @@ const PIX_KEY = "46.786.744/0001-84";
 const PIX_NOME = "Rogério Costa Treinamento";
 
 const PLAN_LABELS = {
+  "Consultoria Fitness Gold": { emoji: "⭐", desc: "3 meses · Treino + dieta integrados + acompanhamento semanal" },
+  "Consultoria Nutrition": { emoji: "🥗", desc: "2 meses · Plano alimentar + acompanhamento semanal" },
+  "Consultoria Training": { emoji: "🏋", desc: "2 meses · Treino no app + acompanhamento semanal" },
   "Plano Treino": { emoji: "🏋", desc: "2 meses · Treino personalizado + app" },
   "Plano Nutrição": { emoji: "🥗", desc: "2 meses · Plano alimentar + acompanhamento" },
   "Consultoria Gold": { emoji: "⭐", desc: "2 meses · Treino + Nutrição + Suporte VIP" },

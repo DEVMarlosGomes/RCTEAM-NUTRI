@@ -4,7 +4,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
 
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
-import Landing from "@/pages/Landing";
+import SiteRC from "@/pages/SiteRC";
 import Login from "@/pages/Login";
 import PreConsulta from "@/pages/PreConsulta";
 import Chat from "@/pages/Chat";
@@ -67,7 +67,7 @@ function App() {
       <AuthProvider>
         <BrowserRouter>
           <Routes>
-            <Route path="/" element={<Landing />} />
+            <Route path="/" element={<SiteRC />} />
             <Route path="/login" element={<Login />} />
             <Route path="/login-paciente" element={<PatientLogin />} />
             <Route path="/atendimento" element={<Atendimento />} />

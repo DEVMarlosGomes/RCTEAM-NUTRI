@@ -4,9 +4,9 @@ import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 
 export const PLANOS_PADRAO = [
-  { plano: "Plano Treino", duracao_meses: 2 },
-  { plano: "Plano Nutrição", duracao_meses: 2 },
-  { plano: "Consultoria Gold", duracao_meses: 2 },
+  { plano: "Consultoria Training", duracao_meses: 2 },
+  { plano: "Consultoria Nutrition", duracao_meses: 2 },
+  { plano: "Consultoria Fitness Gold", duracao_meses: 3 },
 ];
 
 export const FORMAS_PAGAMENTO = [
