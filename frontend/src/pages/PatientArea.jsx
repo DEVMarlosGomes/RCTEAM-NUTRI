@@ -11,6 +11,7 @@ import Feedback from "@/components/evonut/paciente/Feedback";
 import Assistente from "@/components/evonut/paciente/Assistente";
 import MinhasAvaliacoes from "@/components/evonut/paciente/MinhasAvaliacoes";
 import { Folha } from "@/components/evonut/paciente/ui";
+import { PreferenciasAvisos } from "@/components/evonut/paciente/AvisosCelular";
 
 const ABAS = [
   { k: "hoje", label: "Hoje", icon: Sun },
@@ -113,6 +114,7 @@ export default function PatientArea() {
               ))}
             </ul>
           )}
+          <PreferenciasAvisos modulos={modulos} />
         </Folha>
       )}
     </div>

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, FileText, History, Loader2, Pause, Play, PlayCircle, SkipForward, TrendingUp } from "lucide-react";
+import { AlarmClock, Check, ChevronDown, FileText, History, Loader2, Pause, Play, PlayCircle, SkipForward, TrendingUp, Trophy } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 import { avisoFimDescanso, cargaPrescrita, fmtData, fmtDescanso, fmtKg, urlArquivo } from "@/lib/treino";
@@ -20,6 +20,7 @@ export default function Treino() {
   const [concluir, setConcluir] = useState(false);
   const [historico, setHistorico] = useState(false);
   const [descanso, setDescanso] = useState(null); // {total, fim, pausado, resta}
+  const [horario, setHorario] = useState(false);
 
   const carregar = useCallback(() => {
     api.get("/patient/treino").then((r) => {
@@ -65,6 +66,12 @@ export default function Treino() {
         })}
       </div>
 
+      <button type="button" onClick={() => setHorario(true)} className="flex w-full items-center gap-2 text-left text-[12.5px] text-gray-400" data-testid="horario-treino">
+        <AlarmClock className="h-4 w-4 text-rc-blue" />
+        {d.horario?.hora ? <>Treino às <b className="text-white">{d.horario.hora}</b> · {diasTexto(d.horario.dias)} <span className="text-rc-blueLight underline">alterar</span></>
+          : <span className="text-rc-blueLight underline">Que horas você treina? (lembrete e linha do dia)</span>}
+      </button>
+
       {d.observacoes && <p className="rc-card p-3 text-[13px] text-gray-300">{d.observacoes}</p>}
 
       <ul className="space-y-2">
@@ -92,6 +99,7 @@ export default function Treino() {
       {video && <VideoExercicio e={video} onFechar={() => setVideo(null)} />}
       {concluir && <Concluir ficha={d} dia={dia} marcados={marcados} onFechar={() => setConcluir(false)} onFeito={() => { setConcluir(false); carregar(); }} />}
       {historico && <Historico onFechar={() => setHistorico(false)} />}
+      {horario && <HorarioTreino atual={d.horario} onFechar={() => setHorario(false)} onSalvo={(hz) => { setHorario(false); setD((c) => ({ ...c, horario: hz })); }} />}
     </div>
   );
 }
@@ -108,6 +116,7 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
   const [linhas, setLinhas] = useState(base);
   const [dif, setDif] = useState(e.hoje?.dificuldade ?? null);
   const [salvando, setSalvando] = useState(false);
+  const recordeAvisado = useRef(null);
   const feitas = linhas.filter((l) => l.feita).length;
   const temVideo = e.video_arquivo || e.video_url;
 
@@ -115,7 +124,11 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
     setSalvando(true);
     try {
       const series = novas.filter((l) => l.feita).map((l) => ({ carga: Number(String(l.carga).replace(",", ".")) || 0, reps: Number(l.reps) || 0 }));
-      await api.put("/patient/treino/series", { ficha_id: ficha.id, dia_id: dia.id, exercicio_id: e.id, series, dificuldade: novaDif });
+      const { data } = await api.put("/patient/treino/series", { ficha_id: ficha.id, dia_id: dia.id, exercicio_id: e.id, series, dificuldade: novaDif });
+      if (data.recorde && data.recorde.carga !== recordeAvisado.current) {
+        recordeAvisado.current = data.recorde.carga;
+        toast.success(`🏆 Recorde no ${data.recorde.exercicio}: ${fmtKg(data.recorde.carga)} (antes ${fmtKg(data.recorde.anterior)})`, { duration: 6000 });
+      }
       onSalvo(series);
     } catch (err) { toast.error(formatApiError(err.response?.data?.detail)); } finally { setSalvando(false); }
   };
@@ -302,6 +315,19 @@ function Historico({ onFechar }) {
             <div className="border border-[#1A1F26] p-3"><Eyebrow>Esta semana</Eyebrow><div className="mt-1 text-[22px] font-semibold tabular text-white">{h.semana}</div></div>
             <div className="border border-[#1A1F26] p-3"><Eyebrow>Últimos 30 dias</Eyebrow><div className="mt-1 text-[22px] font-semibold tabular text-white">{h.ultimos_30}</div></div>
           </div>
+          {h.recordes?.length > 0 && (
+            <>
+              <Eyebrow className="mt-4">Recordes</Eyebrow>
+              <ul className="mt-1 divide-y divide-[#1A1F26]">
+                {h.recordes.slice(0, 8).map((x) => (
+                  <li key={`${x.exercicio_chave}-${x.data}`} className="flex items-center gap-2 py-2 text-[13.5px]">
+                    <Trophy className="h-4 w-4 shrink-0 text-rc-amber" /><span className="min-w-0 flex-1 truncate text-gray-100">{x.exercicio_nome}</span>
+                    <span className="shrink-0 tabular text-gray-400"><span className="text-gray-500">{fmtData(x.data)}</span> · <b className="text-white">{fmtKg(x.carga)}</b></span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {h.evolucao.length > 0 && (
             <>
               <Eyebrow className="mt-4">Evolução de carga</Eyebrow>
@@ -332,6 +358,45 @@ function Historico({ onFechar }) {
           )}
         </>
       )}
+    </Folha>
+  );
+}
+
+const SEMANA = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+function diasTexto(dias) {
+  const ds = [...(dias || [])].sort();
+  if (ds.length === 7) return "todos os dias";
+  if (ds.join() === "0,1,2,3,4") return "seg a sex";
+  return ds.map((x) => SEMANA[x]).join(", ") || "nenhum dia";
+}
+
+function HorarioTreino({ atual, onFechar, onSalvo }) {
+  const [hora, setHora] = useState(atual?.hora || "18:00");
+  const [dias, setDias] = useState(atual?.dias || [0, 1, 2, 3, 4]);
+  const [salvando, setSalvando] = useState(false);
+  const salvar = async (semHorario) => {
+    setSalvando(true);
+    try {
+      const { data } = await api.put("/patient/treino/horario", semHorario ? { hora: null, dias: [] } : { hora, dias });
+      toast.success(semHorario ? "Horário removido." : "Horário do treino salvo.");
+      onSalvo(data.horario);
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } finally { setSalvando(false); }
+  };
+  return (
+    <Folha titulo="Horário do treino" onFechar={onFechar} testid="folha-horario-treino">
+      <p className="text-[13px] text-gray-400">Com o horário, o treino entra na linha do seu dia (com as refeições de pré e pós-treino) e você recebe um lembrete no celular, se os avisos estiverem ligados.</p>
+      <label className="mt-3 block"><span className="text-[13px] text-gray-300">Que horas você treina?</span>
+        <input type="time" className="rc-input mt-1 h-12 w-40 tabular" value={hora} onChange={(e) => setHora(e.target.value)} data-testid="hora-treino" /></label>
+      <div className="mt-3 text-[13px] text-gray-300">Em quais dias?</div>
+      <div className="mt-1 grid grid-cols-7 gap-1" role="group" aria-label="Dias de treino">
+        {SEMANA.map((rot, i) => (
+          <button key={rot} type="button" aria-pressed={dias.includes(i)} onClick={() => setDias((c) => (c.includes(i) ? c.filter((x) => x !== i) : [...c, i]))}
+            className={`h-11 border text-[12.5px] ${dias.includes(i) ? "border-rc-blue bg-rc-blue text-black" : "border-[#1A1F26] text-gray-300"}`}>{rot}</button>
+        ))}
+      </div>
+      <button type="button" onClick={() => salvar(false)} disabled={salvando || !hora || !dias.length} className="rc-btn-primary mt-4 h-12 w-full" data-testid="salvar-horario">
+        {salvando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Salvar</button>
+      {atual?.hora && <button type="button" onClick={() => salvar(true)} className="mt-2 w-full text-[13px] text-gray-400 underline">tirar o horário</button>}
     </Folha>
   );
 }

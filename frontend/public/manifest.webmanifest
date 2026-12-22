@@ -1,0 +1,17 @@
+{
+  "name": "Rogério Costa · Nutrição e Treino",
+  "short_name": "Rogério Costa",
+  "description": "Sua dieta, seu treino e o acompanhamento do Rogério Costa.",
+  "start_url": "/paciente",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090C10",
+  "theme_color": "#090C10",
+  "lang": "pt-BR",
+  "icons": [
+    { "src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

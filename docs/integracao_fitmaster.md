@@ -93,3 +93,22 @@ Testado com uma cópia falsa do banco do FitMaster, com os mesmos campos: simula
    - Mais alguém além do Rogério monta treino? Isso precisaria de um papel "treinador".
    - A gamificação (conquistas e ranking) continua?
 5. **Deploy:** `requirements.txt` ganhou `openpyxl` e `xlrd`, para ler planilhas XLSX e XLS.
+
+---
+
+## 6. Funções extras sobre dieta + treino (dez/2026)
+
+| Função | Onde |
+|---|---|
+| **App instalável + avisos no celular (push).** Avisos que o app já gerava (plano ou treino novo, avaliação, retorno do feedback, resposta do Rogério) viram push. Também há lembrete na hora de cada refeição ainda não marcada e na hora do treino ainda não feito. O aluno liga ou desliga cada lembrete. | `backend/push.py` (chaves VAPID geradas uma vez e guardadas em `meta_sistema`), `push_loop` em `server.py` (a cada 60 s; `push_log` evita repetição), rotas `/push/*`; front `public/sw.js`, `public/manifest.webmanifest`, `lib/push.js`, `paciente/AvisosCelular.jsx` |
+| **Hoje unificado dieta × treino.** Com o horário do treino, o treino entra na linha "Seu dia" entre as refeições. A refeição até 3 h antes vira pré-treino e a primeira até 3 h depois vira pós-treino. Dia sem treino mostra "dia de descanso". | `PUT /patient/treino/horario` (`patients.treino_horario`), `Hoje.jsx`, `Treino.jsx` (`HorarioTreino`) |
+| **Precisa de atenção (CRM).** Lista quem quer o outro serviço, quem está sem treinar há 5+ dias ou sem marcar refeições há 5+ dias, quem tem aderência caindo 3 semanas seguidas ou ≤ 50%, carga parada há 3+ semanas e feedback atrasado. Traz mensagem pronta para o WhatsApp. | `GET /crm/atencao`, aba em `Clientes.jsx` |
+| **Recordes e resumo da semana.** Recorde detectado ao salvar a série (precisa de histórico antes), com aviso na hora e lista no histórico. Resumo no Hoje de sábado a segunda (treinos, volume, dieta, água, recordes) e imagem 1080 × 1350 para compartilhar. | `treino_recordes`, `GET /patient/resumo-semana`, `ResumoSemana.jsx` |
+| **Oferta do Gold no app.** Quem tem só um serviço vê "Quer o treino/dieta junto?". O toque vira alerta no painel de atenção e push para o Rogério, se ele ativou os avisos lá. | `POST /patient/interesse`, `patients.interesse_upgrade`, `Oferta` em `Hoje.jsx` |
+
+**Cuidados:**
+- **iPhone:** o push só funciona com o app instalado pela tela de início (iOS 16.4+). O cartão do Hoje explica o passo a passo.
+- **Lembretes no horário** dependem de o servidor estar acordado. No plano gratuito do Render, o serviço dorme sem uso e os lembretes daquele período se perdem. Os avisos de plano/treino novo saem quando o servidor acorda, dentro de 2 h.
+- **Troca automática do carbo em dia de treino:** ficou de fora de propósito, porque muda a prescrição. A CONFIRMAR com o Rogério.
+- **Dependência nova:** `pywebpush`. Sem ela, o push fica desligado e o resto funciona.
+

@@ -258,6 +258,11 @@ class SeriesIn(BaseModel):
     dificuldade: Optional[int] = Field(default=None, ge=1, le=5)
 
 
+class HorarioIn(BaseModel):
+    hora: Optional[str] = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    dias: List[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4], max_length=7)
+
+
 class ConcluirIn(BaseModel):
     ficha_id: str
     dia_id: str
@@ -656,7 +661,8 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
             e["inicio"], e["atual"] = e["pontos"][0]["carga"], e["pontos"][-1]["carga"]
         hoje = h.hoje_br()
         seg = hoje - timedelta(days=hoje.weekday())
-        return {"sessoes": sessoes, "evolucao": lista,
+        recordes = await db.treino_recordes.find({"paciente_id": pid}, {"_id": 0, "paciente_id": 0}).sort("data", -1).to_list(30)
+        return {"sessoes": sessoes, "evolucao": lista, "recordes": recordes,
                 "semana": sum(1 for s in sessoes if s.get("data", "") >= seg.isoformat()),
                 "ultimos_30": sum(1 for s in sessoes if s.get("data", "") >= (hoje - timedelta(days=30)).isoformat())}
 
@@ -684,8 +690,11 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         ultima = await db.treino_sessoes.find_one({"paciente_id": p["id"], "ficha_id": f["id"]}, {"_id": 0, "dia_id": 1}, sort=[("concluido_em", -1)])
         dia_id = proximo_dia(f["dias"], (ultima or {}).get("dia_id"))
         dia = next((d for d in f["dias"] if d["id"] == dia_id), f["dias"][0])
+        th = p.get("treino_horario") or {}
+        dias_semana = th.get("dias") if isinstance(th.get("dias"), list) else None
         return {"dia_id": dia["id"], "dia_nome": dia["nome"], "exercicios": len(dia.get("exercicios") or []),
-                "feito_hoje": bool(feita), "feito_nome": (feita or {}).get("dia_nome")}
+                "feito_hoje": bool(feita), "feito_nome": (feita or {}).get("dia_nome"), "horario": th.get("hora"),
+                "dia_de_treino": dias_semana is None or h.hoje_br().weekday() in dias_semana}
     router.treino_de_hoje = treino_de_hoje
 
     async def treinos_na_semana(pid: str, ate: date) -> int:
@@ -726,7 +735,16 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         return {"publicado": True, "id": f["id"], "nome": f["nome"], "versao": f.get("versao"), "objetivo": f.get("objetivo"), "nivel": f.get("nivel"),
                 "observacoes": f.get("observacoes"), "aerobico": f.get("aerobico"), "aerobico_pdf": _link((f.get("aerobico_pdf") or {}).get("arquivo_id")),
                 "dias": dias, "dia_sugerido": proximo_dia(dias, (ultima or {}).get("dia_id")), "concluidos_hoje": concluidos_hoje,
-                "semana": await treinos_na_semana(p["id"], h.hoje_br())}
+                "semana": await treinos_na_semana(p["id"], h.hoje_br()), "horario": p.get("treino_horario") or None}
+
+    @router.put("/patient/treino/horario")
+    async def aluno_horario(payload: HorarioIn, user=Depends(require_patient)):
+        """Que horas e em que dias o aluno treina: lembrete no celular e posição do treino na linha do tempo do Hoje."""
+        p = await _aluno(user)
+        dias = sorted({d for d in payload.dias if 0 <= d <= 6})
+        valor = {"hora": payload.hora, "dias": dias} if payload.hora else None
+        await db.patients.update_one({"id": p["id"]}, {"$set": {"treino_horario": valor}})
+        return {"horario": valor}
 
     def _exercicio_da_ficha(f: dict, dia_id: str, exercicio_id: str):
         dia = next((d for d in f.get("dias") or [] if d["id"] == dia_id), None)
@@ -734,6 +752,22 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         if not dia or not ex:
             raise HTTPException(404, "Exercício não está na sua ficha. Abra o treino de novo.")
         return dia, ex
+
+    async def _checar_recorde(pid: str, nome: str, data: str, series: List[dict]) -> Optional[dict]:
+        """Recorde = maior carga já registrada no exercício (precisa ter histórico antes; o 1º registro não conta)."""
+        chave_ex = sem_acento(nome)
+        filtro = {"paciente_id": pid, "exercicio_chave": chave_ex, "data": data}
+        atual = max((s["carga"] for s in series), default=0)
+        antes = 0.0
+        async for r in db.treino_series.find({"paciente_id": pid, "exercicio_chave": chave_ex, "data": {"$lt": data}}, {"_id": 0, "series": 1}):
+            antes = max([antes, *[float(s.get("carga") or 0) for s in r.get("series") or []]])
+        if antes > 0 and atual > antes:
+            rec = {"paciente_id": pid, "exercicio_chave": chave_ex, "exercicio_nome": nome, "data": data, "carga": atual, "anterior": antes,
+                   "registrado_em": h.iso(h.now_utc())}
+            await db.treino_recordes.update_one(filtro, {"$set": rec}, upsert=True)
+            return {"exercicio": nome, "carga": atual, "anterior": antes}
+        await db.treino_recordes.delete_one(filtro)
+        return None
 
     @router.put("/patient/treino/series")
     async def aluno_series(payload: SeriesIn, user=Depends(require_patient)):
@@ -749,11 +783,12 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         chave = {"paciente_id": p["id"], "ficha_id": f["id"], "exercicio_id": ex["id"], "data": hoje}
         if not series:
             await db.treino_series.delete_one(chave)
+            await db.treino_recordes.delete_one({"paciente_id": p["id"], "exercicio_chave": sem_acento(ex["nome"]), "data": hoje})
             return {"ok": True, "series": []}
         doc = {**chave, "dia_id": dia["id"], "dia_nome": dia["nome"], "exercicio_nome": ex["nome"], "exercicio_chave": sem_acento(ex["nome"]),
                "series": series, "dificuldade": payload.dificuldade, "registrado_em": h.iso(h.now_utc())}
         await db.treino_series.update_one(chave, {"$set": doc, "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
-        return {"ok": True, "series": series}
+        return {"ok": True, "series": series, "recorde": await _checar_recorde(p["id"], ex["nome"], hoje, series)}
 
     @router.post("/patient/treino/concluir", status_code=201)
     async def aluno_concluir(payload: ConcluirIn, user=Depends(require_patient)):

@@ -43,6 +43,7 @@ from llm_chat import LlmChat, UserMessage
 from financeiro import build_financeiro_router
 from dieta import build_dieta_router
 from treino import build_treino_router
+import push as push_mod
 from alimentos_base import BASE_VERSAO, corrigir_mojibake, normalizar_nome, sincronizar_base
 import anamnese_form as af
 import ciclos as ciclos_mod
@@ -3545,6 +3546,7 @@ async def aluno_hoje(user=Depends(require_patient)):
             "modulos": crm_mod.modulos_de(p), "servico": crm_mod.servico_de(p)}
     if "treino" in base["modulos"]:
         base["treino"] = await _treino_router.treino_de_hoje(p)
+    base["oferta"] = _oferta_para(p, base["modulos"])
     # só treino: o "plano publicado" é a ficha de treino liberada
     so_treino = "dieta" not in base["modulos"] and "treino" in base["modulos"]
     if not (base.get("treino") if so_treino else await _plano_publicado(p)):
@@ -9879,6 +9881,10 @@ async def startup():
     await db.treino_series.create_index([("paciente_id", 1), ("exercicio_chave", 1), ("data", -1)])
     await db.treino_sessoes.create_index([("paciente_id", 1), ("data", -1)])
     await db.treino_exercicios.create_index("chave")
+    await db.treino_recordes.create_index([("paciente_id", 1), ("data", -1)])
+    await db.push_inscricoes.create_index("endpoint", unique=True)
+    await db.push_inscricoes.create_index("user_id")
+    await db.push_log.create_index("em", expireAfterSeconds=3 * 86400)
     await _treino_router.semear_sistema()
     await db.pagamentos.create_index([("nutricionista_id", 1), ("data_pagamento", -1)])
     await db.pagamentos.create_index("paciente_id")
@@ -9919,6 +9925,7 @@ async def startup():
     # start proactive nudge scheduler
     global _scheduler_task
     _scheduler_task = asyncio.create_task(nudge_scheduler_loop())
+    asyncio.create_task(push_loop())
     # seed admin
     admin_email = os.environ['ADMIN_EMAIL'].lower()
     admin_pass = os.environ['ADMIN_PASSWORD']
@@ -9986,6 +9993,287 @@ async def patient_diet_pdf(user=Depends(require_patient)):
 async def patient_evolucao_pdf(user=Depends(require_patient)):
     """App do aluno: relatório "Sua evolução" que o nutricionista enviou (ou primeira × última avaliação)."""
     return await _dieta_router.evolucao_do_aluno(user.get("patient_id"))
+
+
+# ── Notificações push no celular (app instalável) ───────────────────────────
+class PushInscricaoIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1000)
+    keys: dict
+
+
+class PushCancelarIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1000)
+
+
+class PushPrefsIn(BaseModel):
+    refeicoes: bool = True
+    treino: bool = True
+
+
+@api.get("/push/chave")
+async def push_chave():
+    k = await push_mod.chaves(db)
+    return {"disponivel": bool(k), "chave": (k or {}).get("publica")}
+
+
+@api.post("/push/inscrever", status_code=201)
+async def push_inscrever(payload: PushInscricaoIn, user=Depends(get_current_user)):
+    """O aparelho do usuário passa a receber push (uma inscrição por navegador/celular)."""
+    if not payload.endpoint.startswith("https://") or not payload.keys.get("p256dh") or not payload.keys.get("auth"):
+        raise HTTPException(400, "Inscrição inválida")
+    agora = iso(now_utc())
+    await db.push_inscricoes.update_one({"endpoint": payload.endpoint}, {
+        "$set": {"endpoint": payload.endpoint, "keys": {"p256dh": payload.keys["p256dh"], "auth": payload.keys["auth"]},
+                 "user_id": user["id"], "role": user.get("role"), "patient_id": user.get("patient_id"), "atualizado_em": agora},
+        "$setOnInsert": {"criado_em": agora}}, upsert=True)
+    return {"ok": True}
+
+
+@api.post("/push/cancelar")
+async def push_cancelar(payload: PushCancelarIn, user=Depends(get_current_user)):
+    await db.push_inscricoes.delete_one({"endpoint": payload.endpoint, "user_id": user["id"]})
+    return {"ok": True}
+
+
+@api.get("/push/preferencias")
+async def push_prefs(user=Depends(get_current_user)):
+    return {**PushPrefsIn().model_dump(), **(user.get("push_prefs") or {}),
+            "aparelhos": await db.push_inscricoes.count_documents({"user_id": user["id"]})}
+
+
+@api.put("/push/preferencias")
+async def push_salvar_prefs(payload: PushPrefsIn, user=Depends(get_current_user)):
+    await db.users.update_one({"id": user["id"]}, {"$set": {"push_prefs": payload.model_dump()}})
+    return payload.model_dump()
+
+
+# aviso do app (patient_messages) → push: título e aba que abre
+PUSH_AVISOS = {
+    "plano_atualizado": ("Seu plano foi atualizado", "hoje"), "treino_atualizado": ("Treino novo", "treino"),
+    "avaliacao_publicada": ("Avaliação publicada", "evolucao"), "retorno_feedback": ("O Rogério respondeu seu feedback", "feedback"),
+    "renovacao": ("Seu plano", "hoje"), "lembrete_feedback": ("Feedback semanal", "feedback"), "resposta_duvida": ("Resposta do Rogério", "assistente"),
+}
+_cache_refeicoes: dict = {}
+
+
+async def _push_marcar(chave: str) -> bool:
+    """True só na 1ª vez (evita lembrete repetido, mesmo com mais de uma instância)."""
+    try:
+        await db.push_log.insert_one({"_id": chave, "em": now_utc()})
+        return True
+    except Exception:  # chave repetida
+        return False
+
+
+async def _push_avisos():
+    desde = iso(now_utc() - timedelta(hours=2))
+    rows = await db.patient_messages.find({"kind": {"$in": list(PUSH_AVISOS)}, "push_em": {"$exists": False}, "created_at": {"$gte": desde}},
+                                          {"_id": 0, "id": 1, "session_id": 1, "kind": 1, "content": 1}).to_list(50)
+    for m in rows:
+        await db.patient_messages.update_one({"id": m["id"]}, {"$set": {"push_em": iso(now_utc())}})
+        sid = m.get("session_id") or ""
+        if not sid.startswith("patient-") or sid.startswith("patient-pending-"):
+            continue
+        titulo, aba = PUSH_AVISOS[m["kind"]]
+        await push_mod.enviar(db, {"user_id": sid[len("patient-"):]}, titulo, (m.get("content") or "")[:180], f"/paciente?aba={aba}", tag=m["kind"])
+
+
+async def _refeicoes_do_dia_cache(p: dict, hoje: date) -> list:
+    chave = (p["id"], hoje.isoformat())
+    c = _cache_refeicoes.get(chave)
+    if c and (now_utc() - c[0]).total_seconds() < 1200:
+        return c[1]
+    doc, _ = await _plano_do_dia(p, hoje)
+    refs = [{"idx": r["idx"], "nome": r["nome"], "horario": r["horario"], "itens": [i["nome"] for i in r["itens"][:3]]}
+            for r in (_refeicoes_app(await _enrich_plano(doc)) if doc else [])]
+    if len(_cache_refeicoes) > 2000:
+        _cache_refeicoes.clear()
+    _cache_refeicoes[chave] = (now_utc(), refs)
+    return refs
+
+
+async def _push_lembretes():
+    """Hora da refeição (se ainda não marcou) e hora do treino (se ainda não treinou), para quem ligou os avisos."""
+    agora = now_utc().astimezone(TZ_BR)
+    hoje = agora.date()
+    janela = {(agora - timedelta(minutes=k)).strftime("%H:%M") for k in range(5)}
+    for uid in await db.push_inscricoes.distinct("user_id", {"role": "patient"}):
+        u = await db.users.find_one({"id": uid, "role": "patient"}, {"_id": 0, "patient_id": 1, "push_prefs": 1})
+        if not u:
+            continue
+        prefs = {"refeicoes": True, "treino": True, **(u.get("push_prefs") or {})}
+        p = await db.patients.find_one({"id": u.get("patient_id")}, {"_id": 0, "lead_token": 0, "fotos": 0, "comprovante": 0})
+        if not p:
+            continue
+        mods = crm_mod.modulos_de(p)
+        if prefs["refeicoes"] and "dieta" in mods and await _plano_publicado(p):
+            for r in await _refeicoes_do_dia_cache(p, hoje):
+                if r["horario"] in janela and await _push_marcar(f"ref:{p['id']}:{hoje}:{r['idx']}") and \
+                        not await db.refeicao_registros.find_one({"paciente_id": p["id"], "data": hoje.isoformat(), "idx": r["idx"]}, {"_id": 1}):
+                    await push_mod.enviar(db, {"user_id": uid}, f"{r['nome']} · {r['horario']}", ", ".join(r["itens"]), "/paciente?aba=hoje", tag="refeicao")
+        th = p.get("treino_horario") or {}
+        if prefs["treino"] and "treino" in mods and th.get("hora") in janela and hoje.weekday() in (th.get("dias") or []) \
+                and await _push_marcar(f"treino:{p['id']}:{hoje}"):
+            t = await _treino_router.treino_de_hoje(p)
+            if t and not t["feito_hoje"]:
+                await push_mod.enviar(db, {"user_id": uid}, f"Hora do treino · {th['hora']}", f"Hoje é {t['dia_nome']}: {t['exercicios']} exercícios.",
+                                      "/paciente?aba=treino", tag="treino")
+
+
+async def push_loop():
+    await asyncio.sleep(15)
+    if not await push_mod.chaves(db):
+        logging.warning("Push desligado: instale pywebpush")
+        return
+    logging.info("Push scheduler started")
+    while True:
+        try:
+            await _push_avisos()
+            await _push_lembretes()
+        except Exception as e:  # noqa: BLE001 — o laço não pode morrer
+            logging.warning("push_loop: %s", str(e)[:200])
+        await asyncio.sleep(60)
+
+
+# ── Quem precisa de atenção (CRM) ──────────────────────────────────────────
+DIAS_SEM_TREINO = 5
+DIAS_SEM_REFEICAO = 5
+
+
+def _dias_desde(v, hoje: date) -> Optional[int]:
+    d = crm_mod._data(v)
+    return (hoje - d).days if d else None
+
+
+@api.get("/crm/atencao")
+async def crm_atencao(user=Depends(require_nutritionist)):
+    """Clientes em acompanhamento com sinal de alerta: sem treinar, sem marcar refeições, aderência caindo, carga parada,
+    feedback atrasado e quem pediu para conhecer o outro serviço. Mais urgente primeiro."""
+    hoje = _hoje_br()
+    pacientes = await db.patients.find({"nutricionista_id": user["id"], "status_funil": {"$in": ["PLANO_ENTREGUE", "EM_ACOMPANHAMENTO"]}},
+                                       {"_id": 0, "lead_token": 0, "fotos": 0, "comprovante": 0}).to_list(3000)
+    saida = []
+    for p in pacientes:
+        if (p.get("assinatura") or {}).get("ativo") is False:
+            continue
+        mods = crm_mod.modulos_de(p)
+        alertas = []
+        it = p.get("interesse_upgrade") or {}
+        if it.get("servico") and (_dias_desde(it.get("em"), hoje) or 0) <= 30 and not it.get("tratado"):
+            alertas.append({"tipo": "interesse", "peso": 5, "texto": f"Quer {'o treino' if it['servico'] == 'treino' else 'a dieta'} também (oferecer o Gold)"})
+        if "treino" in mods:
+            ficha = await db.treino_fichas.find_one({"paciente_id": p["id"], "status": "ativa"}, {"_id": 0, "publicado_em": 1})
+            if ficha:
+                ult = await db.treino_sessoes.find_one({"paciente_id": p["id"]}, {"_id": 0, "data": 1}, sort=[("data", -1)])
+                dias = _dias_desde((ult or {}).get("data") or ficha.get("publicado_em"), hoje)
+                if dias is not None and dias >= DIAS_SEM_TREINO:
+                    alertas.append({"tipo": "sem_treino", "peso": 4 if dias >= 10 else 3,
+                                    "texto": f"Sem treinar no app há {dias} dias" if ult else f"Ainda não treinou no app ({dias} dias desde a ficha)"})
+                # carga parada: exercício registrado em 3+ semanas das últimas 4 sem subir a carga
+                de = (hoje - timedelta(days=28)).isoformat()
+                por_ex: dict = {}
+                async for r in db.treino_series.find({"paciente_id": p["id"], "data": {"$gte": de}}, {"_id": 0, "exercicio_nome": 1, "exercicio_chave": 1, "data": 1, "series": 1}):
+                    mx = max((float(s.get("carga") or 0) for s in r.get("series") or []), default=0)
+                    if mx > 0:
+                        sem = _segunda(date.fromisoformat(r["data"])).isoformat()
+                        e = por_ex.setdefault(r["exercicio_chave"], {"nome": r["exercicio_nome"], "semanas": {}})
+                        e["semanas"][sem] = max(e["semanas"].get(sem, 0), mx)
+                parados = [e["nome"] for e in por_ex.values() if len(e["semanas"]) >= 3
+                           and e["semanas"][max(e["semanas"])] <= e["semanas"][min(e["semanas"])]]
+                if parados:
+                    alertas.append({"tipo": "carga_parada", "peso": 2, "texto": f"Carga parada há 3+ semanas: {', '.join(parados[:3])}"})
+        if "dieta" in mods and await _plano_publicado(p):
+            ult = await db.refeicao_registros.find_one({"paciente_id": p["id"]}, {"_id": 0, "data": 1}, sort=[("data", -1)])
+            dias = _dias_desde((ult or {}).get("data"), hoje)
+            if ult and dias is not None and dias >= DIAS_SEM_REFEICAO:
+                alertas.append({"tipo": "sem_refeicao", "peso": 3, "texto": f"Não marca refeições no app há {dias} dias"})
+        ads = [f.get("aderencia") async for f in db.feedbacks.find({"paciente_id": p["id"], "aderencia": {"$ne": None}}, {"_id": 0, "aderencia": 1}).sort("criado_em", -1).limit(3)]
+        if len(ads) == 3 and ads[0] < ads[1] < ads[2]:
+            alertas.append({"tipo": "aderencia_caindo", "peso": 4, "texto": f"Aderência caindo 3 semanas seguidas: {ads[2]}% → {ads[1]}% → {ads[0]}%"})
+        elif ads and ads[0] <= 50:
+            alertas.append({"tipo": "aderencia_baixa", "peso": 3, "texto": f"Aderência de {ads[0]}% no último feedback"})
+        if (p.get("servico") or {}).get("dia_feedback") is not None and (await _situacao_feedback(p, hoje)).get("atrasado"):
+            alertas.append({"tipo": "feedback_atrasado", "peso": 2, "texto": "Feedback semanal atrasado"})
+        if alertas:
+            alertas.sort(key=lambda a: -a["peso"])
+            nome = _primeiro_nome(p)
+            sugestao = {"interesse": f"Oi, {nome}! Vi que você quer {'o treino' if it.get('servico') == 'treino' else 'a dieta'} também. Posso te mostrar como fica o Gold?",
+                        "sem_treino": f"Oi, {nome}! Senti sua falta nos treinos. Aconteceu alguma coisa? Me conta que a gente ajusta.",
+                        "sem_refeicao": f"Oi, {nome}! Como está a dieta essa semana? Marca as refeições no app pra eu acompanhar de perto.",
+                        "aderencia_caindo": f"Oi, {nome}! Vi que as últimas semanas ficaram mais difíceis. O que está pegando? Vamos ajustar juntos.",
+                        "aderencia_baixa": f"Oi, {nome}! Vi que a semana foi difícil. O que atrapalhou? Vamos ajustar juntos.",
+                        "carga_parada": f"Oi, {nome}! Suas cargas estão estáveis faz umas semanas. Bora ajustar o treino pra voltar a evoluir?",
+                        "feedback_atrasado": f"Oi, {nome}! Falta só seu feedback da semana. Leva 2 minutos no app."}[alertas[0]["tipo"]]
+            saida.append({"id": p["id"], "nome": p.get("nome"), "telefone": p.get("telefone"), "servico": crm_mod.servico_de(p),
+                          "acessos": crm_mod.acessos_de(p), "alertas": alertas, "peso": sum(a["peso"] for a in alertas), "mensagem": sugestao})
+    saida.sort(key=lambda x: -x["peso"])
+    return saida
+
+
+@api.post("/crm/atencao/{pid}/interesse-tratado")
+async def crm_interesse_tratado(pid: str, user=Depends(require_nutritionist)):
+    r = await db.patients.update_one({"id": pid, "nutricionista_id": user["id"]}, {"$set": {"interesse_upgrade.tratado": True}})
+    if not r.matched_count:
+        raise HTTPException(404, "Paciente não encontrado")
+    return {"ok": True}
+
+
+# ── Resumo da semana do aluno (recordes, treinos, dieta, água) ─────────────
+@api.get("/patient/resumo-semana")
+async def aluno_resumo_semana(user=Depends(require_patient)):
+    """Sábado e domingo: a semana atual; segunda a sexta: a semana passada (fechada)."""
+    p = await _paciente_do_aluno(user)
+    hoje = _hoje_br()
+    seg = _segunda(hoje) - (timedelta(days=7) if hoje.weekday() < 5 else timedelta(0))
+    fim = min(seg + timedelta(days=6), hoje)
+    mods = crm_mod.modulos_de(p)
+    out = {"nome": _primeiro_nome(p), "de": seg.isoformat(), "ate": fim.isoformat(), "fechada": fim < hoje or hoje.weekday() == 6,
+           "mostrar_no_hoje": hoje.weekday() in (5, 6, 0)}
+    if "treino" in mods:
+        sess = await db.treino_sessoes.find({"paciente_id": p["id"], "data": {"$gte": seg.isoformat(), "$lte": fim.isoformat()}},
+                                            {"_id": 0, "data": 1, "volume_kg": 1}).to_list(50)
+        recs = await db.treino_recordes.find({"paciente_id": p["id"], "data": {"$gte": seg.isoformat(), "$lte": fim.isoformat()}},
+                                             {"_id": 0, "exercicio_nome": 1, "carga": 1, "anterior": 1}).sort("carga", -1).to_list(10)
+        out["treino"] = {"feitos": len({s["data"] for s in sess}), "meta": await _meta_treinos(p),
+                         "volume_kg": round(sum(float(s.get("volume_kg") or 0) for s in sess)), "recordes": recs}
+    if "dieta" in mods:
+        regs = await db.refeicao_registros.count_documents({"paciente_id": p["id"], "data": {"$gte": seg.isoformat(), "$lte": fim.isoformat()}})
+        out["dieta"] = {"aderencia": await _aderencia_registrada(p["id"], seg, fim), "refeicoes_marcadas": regs}
+    aguas = await db.agua_registros.find({"paciente_id": p["id"], "data": {"$gte": seg.isoformat(), "$lte": fim.isoformat()}}, {"_id": 0, "ml": 1}).to_list(7)
+    dias = (fim - seg).days + 1
+    out["agua"] = {"media_ml": round(sum(int(a.get("ml") or 0) for a in aguas) / dias) if aguas else 0, "meta": _meta_agua(p),
+                   "dias_na_meta": sum(1 for a in aguas if int(a.get("ml") or 0) >= _meta_agua(p))}
+    tem_algo = bool((out.get("treino") or {}).get("feitos") or (out.get("dieta") or {}).get("refeicoes_marcadas") or aguas)
+    out["mostrar_no_hoje"] = out["mostrar_no_hoje"] and tem_algo
+    return out
+
+
+# ── Oferta do outro serviço dentro do app ──────────────────────────────────
+class InteresseIn(BaseModel):
+    servico: Literal["treino", "dieta"]
+
+
+@api.post("/patient/interesse")
+async def aluno_interesse(payload: InteresseIn, user=Depends(require_patient)):
+    """'Quero o treino também' (ou a dieta): vira alerta no painel de atenção do CRM e aviso para o Rogério."""
+    p = await _paciente_do_aluno(user)
+    if payload.servico in crm_mod.modulos_de(p):
+        return {"ok": True, "ja_tem": True}
+    await db.patients.update_one({"id": p["id"]}, {"$set": {"interesse_upgrade": {"servico": payload.servico, "em": iso(now_utc()), "tratado": False}}})
+    await push_mod.enviar(db, {"user_id": p.get("nutricionista_id"), "role": "nutritionist"}, "Interesse no Gold",
+                          f"{_primeiro_nome(p)} quer {'o treino' if payload.servico == 'treino' else 'a dieta'} também.", "/clientes?aba=atencao", tag="interesse")
+    return {"ok": True}
+
+
+def _oferta_para(p: dict, mods: list) -> Optional[dict]:
+    """Cartão no Hoje para quem tem só um serviço (some por 30 dias depois do clique)."""
+    falta = "treino" if "treino" not in mods and "dieta" in mods else "dieta" if "dieta" not in mods and "treino" in mods else None
+    if not falta:
+        return None
+    it = p.get("interesse_upgrade") or {}
+    if it.get("em") and (_dias_desde(it["em"], _hoje_br()) or 0) <= 30:
+        return {"servico": falta, "enviado": True}
+    return {"servico": falta, "enviado": False}
 
 
 async def _avisar_aluno(pid: str, texto: str, kind: str):

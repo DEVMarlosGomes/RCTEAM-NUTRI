@@ -4,7 +4,9 @@ import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 import { reduzirFoto } from "@/lib/fotos";
 import { textoMudanca } from "../dieta/RegistrarAjuste";
+import AvisosCelular from "./AvisosCelular";
 import FotosProtocolo from "./FotosProtocolo";
+import ResumoSemana from "./ResumoSemana";
 import { Eyebrow, Folha, NIVEL_CARBO } from "./ui";
 
 const minutos = (h) => { const m = /^(\d{1,2}):(\d{2})/.exec(h || ""); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
@@ -43,10 +45,28 @@ export default function Hoje({ onIr }) {
   const daVez = pendentes[0];
   const rotuloVez = daVez && (minutos(daVez.horario) == null || minutos(daVez.horario) <= agoraMin + 30) ? "AGORA" : "PRÓXIMA";
   const pctAgua = Math.min(100, Math.round((d.agua.ml / d.agua.meta) * 100));
+  // linha do tempo dieta × treino: o treino entra entre as refeições pelo horário; a refeição até 3 h antes é o pré-treino
+  // e a primeira até 3 h depois é o pós-treino
+  const treinoMin = d.treino?.horario && d.treino.dia_de_treino ? minutos(d.treino.horario) : null;
+  const comHora = d.refeicoes.filter((r) => minutos(r.horario) != null);
+  const pre = treinoMin == null ? null : [...comHora].reverse().find((r) => minutos(r.horario) <= treinoMin && treinoMin - minutos(r.horario) <= 180);
+  const pos = treinoMin == null ? null : comHora.find((r) => minutos(r.horario) > treinoMin && minutos(r.horario) - treinoMin <= 180);
+  const posTreino = treinoMin == null ? -1 : d.refeicoes.findIndex((r) => minutos(r.horario) != null && minutos(r.horario) > treinoMin);
+  const linhaTreino = treinoMin == null ? null : (
+    <li key="treino" className="flex min-h-11 items-center gap-3 py-1.5" data-testid="linha-treino">
+      {d.treino.feito_hoje ? <Check className="h-4 w-4 shrink-0 text-rc-blue" /> : <Dumbbell className="h-4 w-4 shrink-0 text-rc-blue" />}
+      <span className="w-12 shrink-0 text-[12.5px] tabular text-rc-blueLight">{d.treino.horario}</span>
+      <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-white">Treino {d.treino.dia_nome}</span>
+      {d.treino.feito_hoje ? <span className="text-[12px] text-gray-400">✓ feito</span>
+        : <button type="button" onClick={() => onIr("treino")} className="text-[12px] text-rc-blueLight">abrir</button>}
+    </li>
+  );
 
   return (
     <div className="space-y-3" data-testid="aba-hoje">
       <Eyebrow className="pt-1 text-gray-400">{d.cabecalho}</Eyebrow>
+      <AvisosCelular />
+      <ResumoSemana />
 
       {d.novidade && (
         <button type="button" onClick={() => setNovidade(true)} className="rc-card flex w-full items-center gap-3 border-l-2 border-rc-blue p-4 text-left" data-testid="faixa-plano-atualizado">
@@ -71,7 +91,8 @@ export default function Hoje({ onIr }) {
         <button type="button" onClick={() => onIr("treino")} className="rc-card flex w-full items-center gap-3 p-4 text-left" data-testid="treino-de-hoje">
           <Dumbbell className={`h-5 w-5 shrink-0 ${d.treino.feito_hoje ? "text-gray-500" : "text-rc-blue"}`} />
           <span className="min-w-0 flex-1">
-            <Eyebrow className={d.treino.feito_hoje ? "" : "text-rc-blue"}>{d.treino.feito_hoje ? "Treino feito hoje" : "Treino de hoje"}</Eyebrow>
+            <Eyebrow className={d.treino.feito_hoje || !d.treino.dia_de_treino ? "" : "text-rc-blue"}>
+              {d.treino.feito_hoje ? "Treino feito hoje" : !d.treino.dia_de_treino ? "Dia de descanso · próximo treino" : `Treino de hoje${d.treino.horario ? ` · ${d.treino.horario}` : ""}`}</Eyebrow>
             <span className="mt-0.5 block truncate text-[15px] font-semibold text-white">{d.treino.feito_hoje ? d.treino.feito_nome : d.treino.dia_nome}</span>
             {!d.treino.feito_hoje && <span className="text-[12.5px] text-gray-400">{d.treino.exercicios} {d.treino.exercicios === 1 ? "exercício" : "exercícios"}</span>}
           </span>
@@ -98,16 +119,18 @@ export default function Hoje({ onIr }) {
       ) : null}
 
       {!d.sem_dieta && <section className="rc-card p-4">
-        <div className="flex items-baseline justify-between"><Eyebrow>Refeições</Eyebrow><span className="text-[13px] tabular text-white" data-testid="progresso-refeicoes">{d.feitas} de {d.refeicoes.length}</span></div>
+        <div className="flex items-baseline justify-between"><Eyebrow>{linhaTreino ? "Seu dia" : "Refeições"}</Eyebrow><span className="text-[13px] tabular text-white" data-testid="progresso-refeicoes">{d.feitas} de {d.refeicoes.length}</span></div>
         <div className="mt-2 h-1.5 bg-white/[0.06]"><div className="h-full bg-rc-blue" style={{ width: `${d.refeicoes.length ? (d.feitas / d.refeicoes.length) * 100 : 0}%` }} /></div>
         <ul className="mt-3 divide-y divide-[#1A1F26]">
-          {d.refeicoes.map((r) => {
+          {d.refeicoes.flatMap((r, i) => {
             const reg = d.registros[String(r.idx)];
-            return (
+            const tag = r === pre ? "pré-treino" : r === pos ? "pós-treino" : null;
+            const item = (
               <li key={r.idx} className="flex min-h-11 items-center gap-3 py-1.5">
                 {reg ? <Check className="h-4 w-4 shrink-0 text-rc-blue" /> : <Circle className="h-4 w-4 shrink-0 text-gray-600" />}
                 <span className="w-12 shrink-0 text-[12.5px] tabular text-gray-500">{r.horario}</span>
-                <span className="min-w-0 flex-1 truncate text-[13.5px] text-gray-100">{r.nome}</span>
+                <span className="min-w-0 flex-1 truncate text-[13.5px] text-gray-100">{r.nome}
+                  {tag && <span className="ml-1.5 border border-rc-blue/40 px-1.5 py-px text-[10.5px] uppercase tracking-[0.08em] text-rc-blueLight" data-testid={`tag-${tag}`}>{tag}</span>}</span>
                 {reg ? (
                   <button type="button" onClick={() => desfazer(r.idx)} className="flex items-center gap-1 text-[12px] text-gray-400" title="Desfazer">{ROTULO_REG[reg.tipo]}<Undo2 className="h-3.5 w-3.5" /></button>
                 ) : (
@@ -115,7 +138,9 @@ export default function Hoje({ onIr }) {
                 )}
               </li>
             );
+            return i === posTreino && linhaTreino ? [linhaTreino, item] : [item];
           })}
+          {linhaTreino && posTreino === -1 && linhaTreino}
         </ul>
       </section>}
 
@@ -131,6 +156,8 @@ export default function Hoje({ onIr }) {
           <button type="button" onClick={() => agua(-250)} disabled={!d.agua.ml} className="rc-btn-ghost h-11 text-[12.5px]">desfazer</button>
         </div>
       </section>
+
+      {d.oferta && <Oferta oferta={d.oferta} onEnviado={carregar} />}
 
       {troca && <Troquei refeicao={troca} onFechar={() => setTroca(null)} onRegistrar={registrar} />}
       {novidade && d.novidade && <OQueMudou nov={d.novidade} onFechar={() => setNovidade(false)} onEntendi={async () => {
@@ -281,5 +308,26 @@ function PlanoACaminho({ d, onAtualizar }) {
         </Folha>
       )}
     </div>
+  );
+}
+
+/** Quem tem só um serviço: convite para o outro (vira alerta "interesse" no CRM do Rogério). */
+function Oferta({ oferta, onEnviado }) {
+  const [enviando, setEnviando] = useState(false);
+  const treino = oferta.servico === "treino";
+  if (oferta.enviado) return <p className="rc-card p-4 text-[13px] text-gray-400" data-testid="oferta-enviada">Pedido enviado: o Rogério vai falar com você sobre {treino ? "o treino" : "a dieta"}.</p>;
+  const quero = async () => {
+    setEnviando(true);
+    try { await api.post("/patient/interesse", { servico: oferta.servico }); toast.success("Pedido enviado! O Rogério vai falar com você."); onEnviado(); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } finally { setEnviando(false); }
+  };
+  return (
+    <section className="rc-card p-4" data-testid="oferta">
+      <Eyebrow className="text-rc-blue">Consultoria Fitness Gold</Eyebrow>
+      <p className="mt-1 text-[14.5px] font-semibold text-white">{treino ? "Quer o treino junto com a dieta?" : "Quer a dieta junto com o treino?"}</p>
+      <p className="mt-0.5 text-[13px] text-gray-400">No Gold, treino e dieta ficam no mesmo app e são ajustados juntos pelo Rogério.</p>
+      <button type="button" onClick={quero} disabled={enviando} className="rc-btn-secondary mt-3 h-10" data-testid="quero-gold">
+        {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <ChevronRight className="h-4 w-4" />} Tenho interesse</button>
+    </section>
   );
 }

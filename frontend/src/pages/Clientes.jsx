@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowUpRight, Loader2, MessageCircle, Send, Smartphone, Zap } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, BellRing, Check, Loader2, MessageCircle, Send, Smartphone, Zap } from "lucide-react";
 import { toast } from "sonner";
 import NutriLayout from "@/components/evonut/NutriLayout";
 import { api, formatApiError } from "@/lib/evo-api";
 import { SERVICOS, ServicoTag, corDaAcao, venceEm } from "@/components/evonut/crm/servico";
+import { ativarPush, estadoPush } from "@/lib/push";
 
 const zap = (fone, msg = "") => {
   const d = String(fone || "").replace(/\D/g, "");
@@ -23,13 +24,13 @@ export default function Clientes() {
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div><div className="rc-eyebrow">CRM por serviço</div><h1 className="evo-h2 mt-1">Clientes</h1></div>
         <div className="inline-flex border border-[#1A1F26]" role="tablist" aria-label="Visão">
-          {[["funil", "Funil de clientes"], ["renovacoes", "Renovações"]].map(([k, l]) => (
+          {[["funil", "Funil de clientes"], ["atencao", "Precisa de atenção"], ["renovacoes", "Renovações"]].map(([k, l]) => (
             <button key={k} role="tab" aria-selected={aba === k} onClick={() => setAba(k)} data-testid={`aba-${k}`}
               className={`h-10 px-4 text-[13.5px] ${aba === k ? "bg-white/[0.08] font-semibold text-white" : "text-gray-400 hover:text-white"}`}>{l}</button>
           ))}
         </div>
       </div>
-      {aba === "funil" ? <Funil /> : <Renovacoes />}
+      {aba === "funil" ? <Funil /> : aba === "atencao" ? <Atencao /> : <Renovacoes />}
     </NutriLayout>
   );
 }
@@ -159,6 +160,64 @@ function AcessosApp({ card, onSalvo }) {
           {rot}
         </button>
       ))}
+    </div>
+  );
+}
+
+const COR_ALERTA = { interesse: "text-[#3DDC84]", sem_treino: "text-rc-coral", aderencia_caindo: "text-rc-coral", sem_refeicao: "text-rc-amber",
+  aderencia_baixa: "text-rc-amber", carga_parada: "text-rc-amber", feedback_atrasado: "text-gray-300" };
+
+/** Precisa de atenção (app × CRM): quem sumiu do treino ou da dieta, aderência caindo, carga parada, feedback atrasado e
+ * quem pediu o outro serviço no app. Mensagem pronta para o WhatsApp. */
+function Atencao() {
+  const [lista, setLista] = useState(null);
+  const [textos, setTextos] = useState({});
+  const [push, setPush] = useState(null);
+  const carregar = useCallback(() => {
+    api.get("/crm/atencao").then((r) => { setLista(r.data || []); setTextos(Object.fromEntries((r.data || []).map((x) => [x.id, x.mensagem]))); })
+      .catch((e) => toast.error(formatApiError(e.response?.data?.detail)));
+  }, []);
+  useEffect(() => { carregar(); estadoPush().then(setPush).catch(() => setPush("sem_suporte")); }, [carregar]);
+  const ligarPush = async () => {
+    try { const s = await ativarPush(); setPush(s); if (s === "ativo") toast.success("Você vai receber no celular quando um aluno pedir o Gold."); } catch (e) { toast.error(e.message); }
+  };
+  const tratado = async (x) => {
+    try { await api.post(`/crm/atencao/${x.id}/interesse-tratado`); carregar(); } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
+  };
+
+  if (!lista) return <div className="rc-card flex items-center justify-center gap-2 p-10 text-gray-400"><Loader2 className="h-4 w-4 animate-spin" /> Carregando…</div>;
+  return (
+    <div className="space-y-3" data-testid="lista-atencao">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="mr-auto text-[12.5px] text-gray-500">Clientes em acompanhamento com algum sinal no app. Mais urgente primeiro.</p>
+        {push === "inativo" && <button type="button" onClick={ligarPush} className="rc-btn-ghost h-9 text-[12.5px]" data-testid="push-rogerio"><BellRing className="h-4 w-4" /> Avisos no celular</button>}
+      </div>
+      {!lista.length && <div className="rc-card p-8 text-center text-[13.5px] text-gray-400" data-testid="atencao-vazio">Tudo em dia: ninguém precisa de atenção agora.</div>}
+      {lista.map((x) => {
+        const link = zap(x.telefone, textos[x.id] || x.mensagem);
+        const interesse = x.alertas.some((a) => a.tipo === "interesse");
+        return (
+          <article key={x.id} className="rc-card p-4 sm:p-5" data-testid={`atencao-${x.id}`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link to={`/pacientes/${x.id}`} className="text-[15px] font-semibold text-white hover:underline">{x.nome}</Link>
+              <ServicoTag servico={x.servico} />
+            </div>
+            <ul className="mt-2 space-y-1">
+              {x.alertas.map((a) => (
+                <li key={a.tipo} className={`flex items-start gap-2 text-[13.5px] ${COR_ALERTA[a.tipo] || "text-gray-200"}`}>
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{a.texto}</span></li>
+              ))}
+            </ul>
+            <label className="mt-3 block"><span className="rc-label">Mensagem</span>
+              <textarea className="rc-input mt-1 min-h-[64px]" value={textos[x.id] ?? ""} onChange={(e) => setTextos((t) => ({ ...t, [x.id]: e.target.value }))} /></label>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="rc-btn-primary h-10"><MessageCircle className="h-4 w-4" /> Enviar no WhatsApp</a>
+                : <span className="text-[12.5px] text-gray-500">Sem telefone no cadastro.</span>}
+              {interesse && <button type="button" onClick={() => tratado(x)} className="rc-btn-ghost h-10 text-[12.5px]"><Check className="h-4 w-4" /> Já falei sobre o Gold</button>}
+            </div>
+          </article>
+        );
+      })}
     </div>
   );
 }
