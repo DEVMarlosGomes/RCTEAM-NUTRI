@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ArrowLeftRight, Check, ChevronRight, Circle, Droplets, Loader2, Undo2 } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronRight, Circle, Droplets, Dumbbell, Loader2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 import { reduzirFoto } from "@/lib/fotos";
@@ -67,6 +67,18 @@ export default function Hoje({ onIr }) {
         </div>
       )}
 
+      {d.treino && (
+        <button type="button" onClick={() => onIr("treino")} className="rc-card flex w-full items-center gap-3 p-4 text-left" data-testid="treino-de-hoje">
+          <Dumbbell className={`h-5 w-5 shrink-0 ${d.treino.feito_hoje ? "text-gray-500" : "text-rc-blue"}`} />
+          <span className="min-w-0 flex-1">
+            <Eyebrow className={d.treino.feito_hoje ? "" : "text-rc-blue"}>{d.treino.feito_hoje ? "Treino feito hoje" : "Treino de hoje"}</Eyebrow>
+            <span className="mt-0.5 block truncate text-[15px] font-semibold text-white">{d.treino.feito_hoje ? d.treino.feito_nome : d.treino.dia_nome}</span>
+            {!d.treino.feito_hoje && <span className="text-[12.5px] text-gray-400">{d.treino.exercicios} {d.treino.exercicios === 1 ? "exercício" : "exercícios"}</span>}
+          </span>
+          <span className="text-[13px] font-semibold text-rc-blueLight">{d.treino.feito_hoje ? <Check className="h-4 w-4 text-rc-blue" /> : "Começar"}</span>
+        </button>
+      )}
+
       {daVez ? (
         <section className="rc-card p-4" data-testid="refeicao-da-vez">
           <Eyebrow className={rotuloVez === "AGORA" ? "text-rc-blue" : ""}>{rotuloVez} · {daVez.horario || "—"}</Eyebrow>
@@ -85,7 +97,7 @@ export default function Hoje({ onIr }) {
         <section className="rc-card p-5 text-center" data-testid="dia-completo"><Check className="mx-auto h-6 w-6 text-rc-blue" /><p className="mt-1 text-[14px] text-white">Todas as refeições de hoje registradas.</p></section>
       ) : null}
 
-      <section className="rc-card p-4">
+      {!d.sem_dieta && <section className="rc-card p-4">
         <div className="flex items-baseline justify-between"><Eyebrow>Refeições</Eyebrow><span className="text-[13px] tabular text-white" data-testid="progresso-refeicoes">{d.feitas} de {d.refeicoes.length}</span></div>
         <div className="mt-2 h-1.5 bg-white/[0.06]"><div className="h-full bg-rc-blue" style={{ width: `${d.refeicoes.length ? (d.feitas / d.refeicoes.length) * 100 : 0}%` }} /></div>
         <ul className="mt-3 divide-y divide-[#1A1F26]">
@@ -105,7 +117,7 @@ export default function Hoje({ onIr }) {
             );
           })}
         </ul>
-      </section>
+      </section>}
 
       <section className="rc-card p-4" data-testid="agua">
         <div className="flex items-baseline justify-between">

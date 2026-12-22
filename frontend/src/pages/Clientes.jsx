@@ -112,6 +112,7 @@ function Funil() {
                         </div>
                         {c.proxima_acao && <div className={`mt-1 text-[12px] ${corDaAcao(c.proxima_acao)}`}>→ {c.proxima_acao}</div>}
                       </button>
+                      <AcessosApp card={c} onSalvo={carregar} />
                       {/* toque (sem arrastar): mover por lista */}
                       <select className="mt-2 h-8 w-full border border-[#1A1F26] bg-transparent px-1.5 text-[12px] text-gray-400 lg:hidden" value=""
                         onChange={(e) => mover(c, colunas.find((x) => x.chave === e.target.value))} aria-label={`Mover ${c.nome}`}>
@@ -127,6 +128,37 @@ function Funil() {
           ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Acesso no app (integração treino + dieta): liga/desliga o que o cliente usa. Gold = os dois; fechou separado = um só. */
+function AcessosApp({ card, onSalvo }) {
+  const [ac, setAc] = useState(card.acessos || { dieta: true, treino: false });
+  const [salvando, setSalvando] = useState(false);
+  useEffect(() => { if (card.acessos) setAc(card.acessos); }, [card.acessos]);
+  const alternar = async (k) => {
+    const novo = { ...ac, [k]: !ac[k] };
+    setAc(novo);
+    setSalvando(true);
+    try {
+      const { data } = await api.put(`/patients/${card.id}/acessos`, novo);
+      setAc(data.acessos);
+      const nome = card.nome?.split(" ")[0];
+      toast.success(`${nome}: ${k === "dieta" ? "dieta" : "treino"} ${novo[k] ? "liberado" : "desligado"} no app.`);
+      onSalvo?.();
+    } catch (e) { setAc(ac); toast.error(formatApiError(e.response?.data?.detail)); } finally { setSalvando(false); }
+  };
+  return (
+    <div className="mt-2 flex items-center gap-1.5" role="group" aria-label={`Acesso de ${card.nome} no app`} data-testid={`acessos-${card.id}`}>
+      <span className="text-[11px] uppercase tracking-[0.08em] text-gray-500">App</span>
+      {[["dieta", "Dieta"], ["treino", "Treino"]].map(([k, rot]) => (
+        <button key={k} type="button" disabled={salvando} onClick={() => alternar(k)} aria-pressed={!!ac[k]} data-testid={`acesso-${k}`}
+          title={ac[k] ? `Desligar ${rot.toLowerCase()} no app` : `Liberar ${rot.toLowerCase()} no app`}
+          className={`min-h-7 flex-1 border px-2 text-[12px] disabled:opacity-60 ${ac[k] ? "border-rc-blue bg-rc-blue/15 text-white" : "border-white/[0.1] text-gray-500 hover:text-gray-300"}`}>
+          {rot}
+        </button>
+      ))}
     </div>
   );
 }

@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, ClipboardCheck, LineChart, LogOut, MessageCircle, Salad, Sun } from "lucide-react";
+import { Bell, ClipboardCheck, Dumbbell, LineChart, LogOut, MessageCircle, Salad, Sun } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { api } from "@/lib/evo-api";
 import RCLogo from "@/components/evonut/RCLogo";
 import Hoje from "@/components/evonut/paciente/Hoje";
 import Dieta from "@/components/evonut/paciente/Dieta";
+import Treino from "@/components/evonut/paciente/Treino";
 import Feedback from "@/components/evonut/paciente/Feedback";
 import Assistente from "@/components/evonut/paciente/Assistente";
 import MinhasAvaliacoes from "@/components/evonut/paciente/MinhasAvaliacoes";
@@ -14,6 +15,7 @@ import { Folha } from "@/components/evonut/paciente/ui";
 const ABAS = [
   { k: "hoje", label: "Hoje", icon: Sun },
   { k: "dieta", label: "Dieta", icon: Salad, modulo: "dieta" },
+  { k: "treino", label: "Treino", icon: Dumbbell, modulo: "treino" },
   { k: "evolucao", label: "Evolução", icon: LineChart },
   { k: "feedback", label: "Feedback", icon: ClipboardCheck, modulo: "feedback" },
   { k: "assistente", label: "Assistente", icon: MessageCircle },
@@ -22,8 +24,8 @@ const CHAVE_VISTO = "rc_avisos_vistos_em";
 const lerVisto = () => { try { return localStorage.getItem(CHAVE_VISTO) || ""; } catch { return ""; } };
 
 /**
- * App do aluno (2ª etapa · cli0): menu de baixo Hoje · Dieta · Evolução · Feedback · Assistente. A área mostra só os
- * módulos do serviço dele (Nutrição, Gold ou Treino). Avisos: plano atualizado, avaliação publicada, retorno do feedback.
+ * App do aluno (2ª etapa · cli0): menu de baixo Hoje · Dieta · Treino · Evolução · Feedback · Assistente. A área mostra só os
+ * módulos ligados no CRM (Nutrição, Gold, Training ou ligados à mão). Avisos: plano atualizado, avaliação publicada, retorno do feedback.
  */
 export default function PatientArea() {
   const { user, logout } = useAuth();
@@ -47,7 +49,7 @@ export default function PatientArea() {
     try { localStorage.setItem(CHAVE_VISTO, agora); } catch { /* sem armazenamento */ }
     setTimeout(() => setVisto(agora), 400);
   };
-  const destinoDoAviso = (a) => ({ avaliacao_publicada: "evolucao", retorno_feedback: "feedback", lembrete_feedback: "feedback", resposta_duvida: "assistente" }[a.kind] || "hoje");
+  const destinoDoAviso = (a) => ({ treino_atualizado: "treino", avaliacao_publicada: "evolucao", retorno_feedback: "feedback", lembrete_feedback: "feedback", resposta_duvida: "assistente" }[a.kind] || "hoje");
 
   const sair = async () => { navigate("/", { replace: true }); await logout(); };
 
@@ -78,6 +80,7 @@ export default function PatientArea() {
         <div key={aba} className="animate-fade-up">
           {aba === "hoje" && <Hoje onIr={ir} usuario={user} />}
           {aba === "dieta" && <Dieta />}
+          {aba === "treino" && <Treino />}
           {aba === "evolucao" && <MinhasAvaliacoes />}
           {aba === "feedback" && <Feedback onIr={ir} />}
           {aba === "assistente" && <Assistente />}

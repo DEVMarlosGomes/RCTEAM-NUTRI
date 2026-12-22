@@ -1,0 +1,95 @@
+# Integração FitMaster (treino) + RCTEAM-NUTRI (dieta): um app só
+
+O Rogério Costa atende os dois tipos de cliente no RCTEAM. Quem fecha o Gold usa treino e dieta. Quem fecha só um serviço tem só aquele liberado. No CRM, ele liga ou desliga cada um. O treino do FitMaster (`DEVMarlosGomes/fitmaster`) foi trazido para dentro do RCTEAM. Depois da migração dos dados, o FitMaster pode ser desligado.
+
+---
+
+## 1. Acesso por cliente (CRM)
+
+- **Card do funil** (`pages/Clientes.jsx`, `AcessosApp`): botões **App: Dieta · Treino**.
+- **`PUT /patients/{pid}/acessos`** `{dieta, treino}` → `crm.modulos_por_acesso`:
+  - dieta + treino → `dieta, treino, feedback_completo` (Gold)
+  - só dieta → `dieta, feedback_nutricional` (Nutrition)
+  - só treino → `treino, feedback_treino` (Training)
+  - nenhum → só Hoje, Evolução e Assistente
+  - Igual ao padrão do serviço contratado: volta ao automático.
+- **O servidor bloqueia (403), não só esconde a aba:** as rotas de dieta do aluno exigem o módulo `dieta` e as de treino exigem `treino` (`_exigir_modulo`).
+- **Aba Treino da ficha:** quando o treino está desligado, mostra o aviso com o botão **Liberar treino**.
+
+## 2. O que foi construído
+
+**Backend: `backend/treino.py`** (`build_treino_router`, ligado em `server.py`)
+
+| Parte | Rotas | Coleção |
+|---|---|---|
+| Biblioteca de exercícios: 41 do sistema (semeados no startup) + os próprios. Editar um do sistema cria a versão do Rogério | `GET/POST /treino/exercicios`, `PUT/DELETE /treino/exercicios/{id}`, `POST/DELETE …/{id}/video` | `treino_exercicios` |
+| Fichas por paciente: rascunho → publicar (vira a ativa; a anterior é arquivada; versão v1, v2…) | `GET /patients/{pid}/treino`, `POST/PUT/DELETE …/treino/fichas[/{fid}]`, `…/publicar`, `…/arquivar`, `…/duplicar` | `treino_fichas` |
+| Importar a planilha do FitMaster (CSV/XLS/XLSX; colunas TREINO, EXERCÍCIO, REPETIÇÕES + opcionais) | `POST /patients/{pid}/treino/importar` | |
+| PDF do aeróbico | `POST/DELETE …/fichas/{fid}/aerobico` | GridFS |
+| App do aluno: ficha ativa, dia sugerido (A → B → C), "da última vez", sugestão de carga (regra do FitMaster: 3 treinos fáceis com reps completas → +5%, mínimo 2,5 kg) | `GET /patient/treino` | |
+| Séries do exercício no dia (salvar de novo substitui) | `PUT /patient/treino/series` | `treino_series` |
+| Concluir treino: esforço, recuperação, volume (kg × reps) | `POST /patient/treino/concluir` | `treino_sessoes` |
+| Histórico e evolução de carga | `GET /patient/treino/historico`, `GET /patients/{pid}/treino/historico` | |
+| Login do app criado pelo Rogério (para quem não fez a pré-consulta) | `POST /patients/{pid}/acesso-app` | `users` |
+
+**Arquivos (vídeos e PDFs)** ficam no **GridFS do próprio Mongo** (bucket `treino_arquivos`). Não ficam no disco do Render, que é apagado a cada deploy. Saem por link assinado (`/api/treino/arquivos/{id}?t=…`, válido por 12 h), porque `<video>` não manda token. O vídeo é enviado em pedaços, tem limite de 60 MB (o maior do FitMaster tem 46 MB) e toca com Range (206).
+
+**Ligações com o que já existia:**
+- **Hoje:** cartão "Treino de hoje" (ou "Treino feito hoje"). Para quem tem só treino, a ficha publicada conta como "plano publicado" e o funil vai para Plano entregue.
+- **Feedback semanal:** "treinos na semana" já vem marcado com os treinos concluídos no app.
+- **Belmiro:** recebe as sessões da semana e as cargas registradas.
+- **Avisos do app:** `treino_atualizado` ("Treino novo liberado…") abre a aba Treino.
+
+**Frontend:**
+- **Ficha do paciente:** aba **Treino** (`components/evonut/treino/TreinoPaciente.jsx`) com:
+  - fichas e editor (dias, exercícios com autocompletar da biblioteca, séries, reps, carga, descanso, método, observação, vídeo)
+  - importar planilha, publicar, duplicar, arquivar e PDF do aeróbico
+  - criar ou trocar a senha do app
+  - "O que o aluno registrou"
+- **Menu Treino › Exercícios:** `pages/ExerciciosTreino.jsx`, com envio de vídeo MP4.
+- **App do aluno:** aba **Treino** (`components/evonut/paciente/Treino.jsx`) com:
+  - dias, séries com carga e reps e "da última vez"
+  - descanso automático com bipe e vibração (+15 s, pausar, pular)
+  - vídeo (próprio ou YouTube), aeróbico, concluir treino e histórico
+
+## 3. Migração dos dados do FitMaster
+
+`backend/scripts/migrar_fitmaster.py`. Os passos:
+
+1. Rode primeiro a simulação (não grava nada):
+   ```
+   cd backend
+   python scripts/migrar_fitmaster.py --origem "<MONGO_URL do FitMaster>" --origem-db fitmaster --uploads <pasta fitmaster/backend/uploads>
+   ```
+2. Confira o relatório e os avisos.
+3. Rode de novo com `--gravar`.
+
+Rodar outra vez é seguro: tudo guarda `origem_fitmaster_id`.
+
+**O que entra:**
+- **Alunos:** viram pacientes, com o serviço Consultoria Training. O **login do app usa a mesma senha** (os dois apps usam bcrypt). Se o e-mail já é de um paciente do RCTEAM, o cadastro não é duplicado: o script só liga o treino.
+- **Treinos:** viram fichas. O mais novo não arquivado fica ativo; os outros ficam arquivados. A rotina vira o nome, o objetivo, o nível e as datas da ficha.
+- **Arquivos:** PDF do aeróbico e vídeos próprios vão para o GridFS.
+- **Registros do aluno:** as séries (`progress`) e os treinos concluídos (`workout_sessions`).
+- **Exercícios próprios** do personal.
+
+**O que fica de fora** (o relatório conta cada um): avaliações físicas, fotos de evolução (o FitMaster não guarda a posição da foto), relatos e feedbacks semanais, pagamentos, chat e notificações. Ver a seção 5.
+
+Testado com uma cópia falsa do banco do FitMaster, com os mesmos campos: simulação, gravação e segunda rodada sem duplicar.
+
+## 4. Testes
+
+- `backend/tests/test_treino.py`: regras puras (planilha, descanso, YouTube, sugestão de carga, métricas, rodízio de dias, acessos).
+- **Ponta a ponta contra MongoDB 8.2 local:** 43 verificações, da importação da planilha ao bloqueio quando o treino é desligado. Inclui vídeo com Range, PDF com link assinado e o feedback com os treinos do app.
+- **Telas conferidas em screenshot:** computador para o Rogério, celular para o aluno.
+
+## 5. Pendências e cuidados
+
+1. **Antes de rodar a migração:** pegar a `MONGO_URL` de produção do FitMaster e a pasta `uploads` do servidor dele. A pasta do git não é a da produção.
+2. **Dados de alunos no repositório do FitMaster:** fotos de feedback e de perfil, planilhas e logs estão salvos no git. É preciso tirar esses arquivos do git (e do histórico) e deixar o repositório privado.
+3. **Senhas padrão no FitMaster:** `JWT_SECRET` e a senha do administrador têm valor padrão no código. Conferir a produção enquanto ele estiver no ar.
+4. **A CONFIRMAR com o Rogério:**
+   - Avaliações e fotos do FitMaster: entram como histórico?
+   - Mais alguém além do Rogério monta treino? Isso precisaria de um papel "treinador".
+   - A gamificação (conquistas e ranking) continua?
+5. **Deploy:** `requirements.txt` ganhou `openpyxl` e `xlrd`, para ler planilhas XLSX e XLS.

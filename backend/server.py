@@ -42,6 +42,7 @@ from ai.drhouse.prompt import DRHOUSE_KNOWLEDGE_HEADER, DRHOUSE_PROMPT_VERSION, 
 from llm_chat import LlmChat, UserMessage
 from financeiro import build_financeiro_router
 from dieta import build_dieta_router
+from treino import build_treino_router
 from alimentos_base import BASE_VERSAO, corrigir_mojibake, normalizar_nome, sincronizar_base
 import anamnese_form as af
 import ciclos as ciclos_mod
@@ -3044,7 +3045,7 @@ async def _crm_linhas(nid: str, registrar: bool = True) -> list:
                        "plano": (p.get("assinatura") or {}).get("plano"), "vence_em": dias, "vencimento": (p.get("assinatura") or {}).get("vencimento"),
                        "proxima_acao": crm_mod.proxima_acao(p, etapa, c, hoje), "aderencia": c["aderencia"],
                        "feedback_pendente": c["feedback_pendente"], "dia_feedback": (p.get("servico") or {}).get("dia_feedback"),
-                       "_p": p})
+                       "acessos": crm_mod.acessos_de(p), "_p": p})
     return linhas
 
 
@@ -3100,6 +3101,63 @@ async def salvar_servico(pid: str, payload: ServicoIn, user=Depends(require_nutr
     await db.patients.update_one({"id": pid}, {"$set": {"servico": servico, "assinatura": assinatura}})
     return {"servico": {**servico, "modulos": crm_mod.modulos_de({**p, "servico": servico}), "rotulo_plano": crm_mod.rotulo_plano(payload.tipo, payload.nome_gold)},
             "assinatura": assinatura}
+
+
+class AcessosIn(BaseModel):
+    dieta: bool
+    treino: bool
+
+
+@api.put("/patients/{pid}/acessos")
+async def salvar_acessos(pid: str, payload: AcessosIn, user=Depends(require_nutritionist)):
+    """CRM: liga/desliga o que o cliente usa no app (dieta, treino ou os dois). Igual ao padrão do serviço = volta ao automático."""
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0, "id": 1, "servico": 1, "assinatura": 1})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    modulos = crm_mod.modulos_por_acesso(payload.dieta, payload.treino)
+    tipo = crm_mod.servico_de(p)
+    if tipo and sorted(modulos) == sorted(crm_mod.SERVICOS[tipo]["modulos"]):
+        await db.patients.update_one({"id": pid}, {"$unset": {"servico.modulos": ""}, "$set": {"servico.atualizado_em": iso(now_utc())}})
+    else:
+        await db.patients.update_one({"id": pid}, {"$set": {"servico.modulos": modulos, "servico.atualizado_em": iso(now_utc())}})
+    novo = await db.patients.find_one({"id": pid}, {"_id": 0, "servico": 1, "assinatura": 1})
+    return {"acessos": crm_mod.acessos_de(novo), "modulos": crm_mod.modulos_de(novo)}
+
+
+class AcessoAppIn(BaseModel):
+    senha: str = Field(min_length=6, max_length=72)
+
+
+@api.post("/patients/{pid}/acesso-app", status_code=201)
+async def criar_acesso_app(pid: str, payload: AcessoAppIn, user=Depends(require_nutritionist)):
+    """Cria o login do aluno no app (e-mail do cadastro + senha que o Rogério passa). Para quem não fez a pré-consulta,
+    como o aluno de treino que vinha do FitMaster. Se a conta já existe, troca a senha."""
+    p = await db.patients.find_one({"id": pid, "nutricionista_id": user["id"]}, {"_id": 0, "id": 1, "email": 1, "nome": 1, "user_id": 1})
+    if not p:
+        raise HTTPException(404, "Paciente não encontrado")
+    email = (p.get("email") or "").lower().strip()
+    if not email:
+        raise HTTPException(400, "Cadastre o e-mail do paciente antes de criar o acesso.")
+    conta = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "role": 1, "patient_id": 1})
+    if conta and (conta.get("role") != "patient" or conta.get("patient_id") != pid):
+        raise HTTPException(409, "Este e-mail já é usado por outra conta.")
+    if conta:
+        await db.users.update_one({"id": conta["id"]}, {"$set": {"password_hash": hash_password(payload.senha)}})
+        uid, criado = conta["id"], False
+    else:
+        uid, criado = str(uuid.uuid4()), True
+        await db.users.insert_one({"id": uid, "email": email, "name": p.get("nome") or email, "password_hash": hash_password(payload.senha),
+                                   "role": "patient", "patient_id": pid, "nutricionista_id": user["id"], "created_at": iso(now_utc())})
+        # avisos que esperavam a conta passam para ela
+        await db.patient_messages.update_many({"session_id": f"patient-pending-{pid}"}, {"$set": {"session_id": f"patient-{uid}"}})
+    await db.patients.update_one({"id": pid}, {"$set": {"user_id": uid, "has_account": True}})
+    return {"ok": True, "criado": criado, "email": email}
+
+
+async def _exigir_modulo(p: dict, modulo: str):
+    if modulo not in crm_mod.modulos_de(p):
+        nome = crm_mod.MODULOS.get(modulo, modulo).lower()
+        raise HTTPException(403, f"A {nome} não faz parte do seu plano. Fale com o Rogério para liberar.")
 
 
 @api.get("/crm/funil")
@@ -3485,7 +3543,11 @@ async def aluno_hoje(user=Depends(require_patient)):
     sauda = "BOM DIA" if agora_local.hour < 12 else "BOA TARDE" if agora_local.hour < 18 else "BOA NOITE"
     base = {"cabecalho": f"{_SEMANA_PT[hoje.weekday()]} · {hoje.strftime('%d/%m')} · {sauda}, {nome.upper()}", "nome": nome,
             "modulos": crm_mod.modulos_de(p), "servico": crm_mod.servico_de(p)}
-    if not await _plano_publicado(p):
+    if "treino" in base["modulos"]:
+        base["treino"] = await _treino_router.treino_de_hoje(p)
+    # só treino: o "plano publicado" é a ficha de treino liberada
+    so_treino = "dieta" not in base["modulos"] and "treino" in base["modulos"]
+    if not (base.get("treino") if so_treino else await _plano_publicado(p)):
         # "Seu plano está a caminho": linha do tempo e tarefas até a avaliação
         pg = await db.pagamentos.find_one({"paciente_id": p["id"]}, {"_id": 0, "data_pagamento": 1}, sort=[("data_pagamento", 1)])
         rs = await db.reservas.find_one({"paciente_id": p["id"], "status": "confirmada"}, {"_id": 0, "confirmada_em": 1})
@@ -3503,11 +3565,16 @@ async def aluno_hoje(user=Depends(require_patient)):
                              "detalhe": f"{len(poses)} de 4"},
                             {"id": "peso", "texto": "Peso em jejum", "feito": bool(jejum.get("valor")),
                              "detalhe": f"{str(jejum.get('valor')).replace('.', ',')} kg" if jejum.get("valor") else "ao acordar, antes de comer"}]}
+    agua = await db.agua_registros.find_one({"paciente_id": p["id"], "data": hoje.isoformat()}, {"_id": 0}) or {}
+    if "dieta" not in base["modulos"]:
+        # acesso à dieta desligado no CRM (ex.: só treino): sem refeições, ciclo de carbo nem aviso de plano
+        return {**base, "publicado": True, "sem_dieta": True, "refeicoes": [], "registros": {}, "feitas": 0,
+                "agua": {"ml": int(agua.get("ml") or 0), "meta": _meta_agua(p)}, "ciclo": None,
+                "feedback": await _situacao_feedback(p, hoje), "novidade": None, "hora": agora_local.strftime("%H:%M")}
     doc, sit = await _plano_do_dia(p, hoje)
     refeicoes = _refeicoes_app(await _enrich_plano(doc)) if doc else []
     regs = {r["idx"]: {k: r.get(k) for k in ("tipo", "de", "para", "texto")} async for r in
             db.refeicao_registros.find({"paciente_id": p["id"], "data": hoje.isoformat()}, {"_id": 0})}
-    agua = await db.agua_registros.find_one({"paciente_id": p["id"], "data": hoje.isoformat()}, {"_id": 0}) or {}
     nov = await db.plano_ajustes.find_one({"paciente_id": p["id"], "publicado": True, "versao": {"$gt": 1}, "visto_em": None}, {"_id": 0, "snapshot": 0}, sort=[("versao", -1)])
     return {**base, "publicado": True, "refeicoes": refeicoes, "registros": {str(k): v for k, v in regs.items()},
             "feitas": len(regs), "agua": {"ml": int(agua.get("ml") or 0), "meta": _meta_agua(p)},
@@ -3591,6 +3658,7 @@ async def aluno_fotos_iniciais(payload: FotoAlunoIn, user=Depends(require_patien
 async def aluno_dieta(dia: Optional[int] = Query(default=None, ge=0, le=6), user=Depends(require_patient)):
     """Aba Dieta: plano do dia (seletor da semana com o tipo de carbo), refeições com medida caseira e as trocas liberadas."""
     p = await _paciente_do_aluno(user)
+    await _exigir_modulo(p, "dieta")
     hoje = _hoje_br()
     if not await _plano_publicado(p):
         return {"publicado": False}
@@ -3649,6 +3717,7 @@ async def aluno_feedback_info(user=Depends(require_patient)):
     historico = [f async for f in db.feedbacks.find({"paciente_id": p["id"]}, {"_id": 0, "fotos": 0, "retorno.audio": 0}).sort("criado_em", -1).limit(12)]
     return {"situacao": await _situacao_feedback(p, hoje), "refeicoes": nomes, "meta_treinos": await _meta_treinos(p),
             "treino": "treino" in crm_mod.modulos_de(p) or "feedback_completo" in crm_mod.modulos_de(p),
+            "treinos_app": await _treino_router.treinos_na_semana(p["id"], hoje) if "treino" in crm_mod.modulos_de(p) else None,
             "aderencia_app": await _aderencia_registrada(p["id"], _segunda(hoje) - timedelta(days=1), hoje),
             "fotos_anteriores": (ultimo_com_foto or {}).get("fotos") or {}, "historico": historico,
             "opcoes": {"atrapalhou": ATRAPALHOU, "treino_atrapalhou": ATRAPALHOU_TREINO, "agua": AGUA_FAIXAS}}
@@ -3766,7 +3835,7 @@ async def aluno_avisos(user=Depends(require_patient)):
     """Notificações do app: plano atualizado, avaliação publicada, retorno do feedback, renovação, lembretes."""
     pid = user.get("patient_id")
     rows = await db.patient_messages.find({"$or": [{"session_id": f"patient-{user['id']}"}, {"session_id": f"patient-pending-{pid}"}],
-                                           "kind": {"$in": ["plano_atualizado", "avaliacao_publicada", "retorno_feedback", "renovacao", "lembrete_feedback", "resposta_duvida"]}},
+                                           "kind": {"$in": ["plano_atualizado", "treino_atualizado", "avaliacao_publicada", "retorno_feedback", "renovacao", "lembrete_feedback", "resposta_duvida"]}},
                                           {"_id": 0}).sort("created_at", -1).to_list(30)
     return rows
 
@@ -3840,14 +3909,16 @@ async def rascunho_retorno(fid: str, payload: RascunhoRetornoIn, user=Depends(re
     if not f:
         raise HTTPException(404, "Feedback não encontrado")
     p = await db.patients.find_one({"id": f["paciente_id"]}, {"_id": 0, "nome": 1, "objetivo": 1, "fase_treino": 1, "servico": 1, "assinatura": 1})
-    if payload.agente == "belmiro" and crm_mod.servico_de(p) not in ("gold", "treino"):
-        raise HTTPException(400, "O Belmiro responde treino só para a Consultoria Fitness Gold e a Consultoria Training.")
+    if payload.agente == "belmiro" and "treino" not in crm_mod.modulos_de(p):
+        raise HTTPException(400, "O Belmiro responde treino só para quem tem o treino liberado no app (Gold, Training ou treino ligado no CRM).")
     anteriores = [x async for x in db.feedbacks.find({"paciente_id": f["paciente_id"], "semana_ref": {"$lt": f["semana_ref"]}},
                                                       {"_id": 0, "semana": 1, "aderencia": 1, "treinos": 1, "peso": 1}).sort("semana_ref", -1).limit(3)]
     dados = json.dumps({"aluno": (p.get("nome") or "").split(" ")[0], "objetivo": p.get("objetivo"), "fase": p.get("fase_treino"),
                         "esta_semana": {k: f.get(k) for k in ("semana", "aderencia", "atrapalhou", "refeicao_dificil", "peso", "fome", "sono", "energia",
                                                               "intestino", "agua", "treinos", "meta_treinos", "treino_atrapalhou", "recado")},
-                        "semanas_anteriores": anteriores}, ensure_ascii=False, default=str)
+                        "semanas_anteriores": anteriores,
+                        **({"treino_registrado_no_app": await _treino_router.resumo_para_belmiro(f["paciente_id"], crm_mod._data(f.get("criado_em")) or _hoje_br())}
+                           if payload.agente == "belmiro" else {})}, ensure_ascii=False, default=str)
     if payload.agente == "donatto":
         sistema = ("Você é o Dr. Donatto e escreve o RASCUNHO do retorno do feedback semanal que o nutricionista Rogério vai revisar. "
                    "Fale SÓ de nutrição (aderência, fome, refeições difíceis, água, intestino, peso). Não comente treino. "
@@ -3855,6 +3926,7 @@ async def rascunho_retorno(fid: str, payload: RascunhoRetornoIn, user=Depends(re
     else:
         sistema = ("Você é o Belmiro, treinador, e escreve o RASCUNHO da parte de TREINO do retorno semanal que o Rogério vai revisar. "
                    "Fale SÓ de treino (treinos feitos x meta, o que atrapalhou, energia, sono). Não comente dieta. "
+                   "Se vier 'treino_registrado_no_app', use as sessões e as cargas registradas (cite uma evolução de carga real, se houver). "
                    "Tom próximo e direto, até 4 frases, sem emoji.")
     try:
         texto = await _ai_rapido(f"retorno-{fid}-{payload.agente}", sistema, f"Dados do feedback:\n{dados}\n\nEscreva o rascunho.", max_tokens=600)
@@ -5641,7 +5713,8 @@ async def patient_me(user=Depends(require_patient)):
 @api.get("/patient/diet")
 async def patient_diet(user=Depends(require_patient)):
     pid = user.get("patient_id")
-    plan = await db.meal_plans.find_one({"paciente_id": pid}, {"_id": 0}, sort=[("version", -1)])
+    await _exigir_modulo(await _paciente_do_aluno(user), "dieta")
+    plan =await db.meal_plans.find_one({"paciente_id": pid}, {"_id": 0}, sort=[("version", -1)])
     if not plan:
         return {"plan": None}
     return {"plan": plan}
@@ -9801,6 +9874,12 @@ async def startup():
     await db.whatsapp_mensagens.create_index("wa_id", sparse=True)
     await db.reservas.create_index([("nutricionista_id", 1), ("data_hora", 1)])
     await db.plano_ajustes.create_index([("paciente_id", 1), ("versao", -1)])
+    await db.treino_fichas.create_index([("paciente_id", 1), ("status", 1)])
+    await db.treino_series.create_index([("paciente_id", 1), ("ficha_id", 1), ("exercicio_id", 1), ("data", 1)])
+    await db.treino_series.create_index([("paciente_id", 1), ("exercicio_chave", 1), ("data", -1)])
+    await db.treino_sessoes.create_index([("paciente_id", 1), ("data", -1)])
+    await db.treino_exercicios.create_index("chave")
+    await _treino_router.semear_sistema()
     await db.pagamentos.create_index([("nutricionista_id", 1), ("data_pagamento", -1)])
     await db.pagamentos.create_index("paciente_id")
     await db.consultations.create_index("nutricionista_id")
@@ -9899,6 +9978,7 @@ _dieta_router = build_dieta_router(db, require_nutritionist, SimpleNamespace(
 @api.get("/patient/diet/pdf")
 async def patient_diet_pdf(user=Depends(require_patient)):
     """App do aluno: "Baixar plano em PDF" (sempre a versão mais nova)."""
+    await _exigir_modulo(await _paciente_do_aluno(user), "dieta")
     return await _dieta_router.pdf_plano_do_aluno(user.get("patient_id"))
 
 
@@ -9908,7 +9988,19 @@ async def patient_evolucao_pdf(user=Depends(require_patient)):
     return await _dieta_router.evolucao_do_aluno(user.get("patient_id"))
 
 
+async def _avisar_aluno(pid: str, texto: str, kind: str):
+    pu = await db.users.find_one({"role": "patient", "patient_id": pid}, {"_id": 0, "id": 1})
+    await db.patient_messages.insert_one({"id": str(uuid.uuid4()), "session_id": f"patient-{pu['id']}" if pu else f"patient-pending-{pid}",
+                                          "patient_id": pid, "role": "assistant", "kind": kind, "content": texto, "created_at": iso(now_utc())})
+
+
+_treino_router = build_treino_router(db, require_nutritionist, require_patient, SimpleNamespace(
+    iso=iso, now_utc=now_utc, hoje_br=_hoje_br, paciente_do_aluno=_paciente_do_aluno, exigir_modulo=_exigir_modulo,
+    modulos_de=crm_mod.modulos_de, jwt_secret=JWT_SECRET, avisar=_avisar_aluno,
+))
+
 api.include_router(_dieta_router)
+api.include_router(_treino_router)
 app.include_router(api)
 _frontend_urls = [
     url.strip().rstrip("/")

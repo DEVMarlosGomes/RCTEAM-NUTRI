@@ -71,7 +71,7 @@ export default function ResponderFeedback({ fid, onFechar }) {
   };
 
   const semanas = f ? [...(f.anteriores || []), { semana: f.semana, aderencia: f.aderencia, treinos: f.treinos, meta_treinos: f.meta_treinos, peso: f.peso, atual: true }] : [];
-  const treino = f && ["gold", "treino"].includes(f.paciente?.servico);
+  const treino = f && (f.paciente?.modulos ? f.paciente.modulos.includes("treino") : ["gold", "treino"].includes(f.paciente?.servico));
   const fotos = f ? POSES_FOTO.filter(([k]) => f.fotos?.[k]) : [];
 
   return createPortal(

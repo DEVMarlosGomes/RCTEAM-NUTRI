@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import {
   LayoutDashboard, Users, CalendarDays, LogOut, Bot, Stethoscope, Settings, Database,
-  BookOpenText, PackagePlus, Menu, X, Wallet, SlidersHorizontal, MessageCircle, ClipboardList, MessagesSquare, KanbanSquare,
+  BookOpenText, PackagePlus, Menu, X, Wallet, SlidersHorizontal, MessageCircle, ClipboardList, MessagesSquare, KanbanSquare, Dumbbell,
 } from "lucide-react";
 import RCLogo from "./RCLogo";
 
@@ -36,6 +36,12 @@ const groups = [
       { to: "/cadastro-insumos", label: "Suplementos e fórmulas", icon: PackagePlus, testid: "nav-cadastro-insumos" },
       { to: "/orientacoes", label: "Orientações", icon: BookOpenText, testid: "nav-orientacoes" },
       { to: "/configuracoes-dieta", label: "Padrões da dieta", icon: SlidersHorizontal, testid: "nav-configuracoes-dieta" },
+    ],
+  },
+  {
+    label: "Treino",
+    links: [
+      { to: "/treino/exercicios", label: "Exercícios", icon: Dumbbell, testid: "nav-treino-exercicios" },
     ],
   },
   {

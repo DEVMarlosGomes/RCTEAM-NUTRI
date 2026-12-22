@@ -7,7 +7,7 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
 import { CalendarPlus, MessageCircle, Send } from "lucide-react";
-import { Activity, Brain, Utensils, FileText, Sparkles, ArrowDown, ArrowUp, Minus, Printer, FlaskConical, Upload, Trash2, Download, BellRing, Zap, ClipboardList, Plus, ChevronDown, ChevronRight, Save, X, Scale, Edit2, Search, Loader2, PieChart, History } from "lucide-react";
+import { Activity, Brain, Utensils, FileText, Sparkles, ArrowDown, ArrowUp, Minus, Printer, FlaskConical, Upload, Trash2, Download, BellRing, Zap, ClipboardList, Plus, ChevronDown, ChevronRight, Save, X, Scale, Edit2, Search, Loader2, PieChart, History, Dumbbell } from "lucide-react";
 import { toast } from "sonner";
 import NudgeManager from "@/components/evonut/NudgeManager";
 import Antropometria from "@/components/evonut/Antropometria";
@@ -24,6 +24,7 @@ import DrHouseResultado from "@/components/evonut/DrHouseResultado";
 import Comparativo from "@/components/evonut/Comparativo";
 import AjustesHistorico from "@/components/evonut/AjustesHistorico";
 import ServicoContratado from "@/components/evonut/crm/ServicoContratado";
+import TreinoPaciente from "@/components/evonut/treino/TreinoPaciente";
 import { ServicoTag } from "@/components/evonut/crm/servico";
 
 // Abas numa linha só, numeradas na ordem do atendimento (ajuste pac1 do Rogério).
@@ -36,6 +37,7 @@ const TABS = [
   { k: "macros", l: "Macros", icon: PieChart },
   { k: "plano", l: "Prescrição", icon: Utensils },
   { k: "ajustes", l: "Ajustes", icon: History },
+  { k: "treino", l: "Treino", icon: Dumbbell },
   { k: "lembretes", l: "Lembretes", icon: BellRing },
   { k: "comparativo", l: "Comparativo", icon: Sparkles },
 ];
@@ -133,6 +135,7 @@ export default function PacienteDetalhe() {
       {tab === "lembretes" && <NudgeManager patientId={d.patient.id} />}
       {tab === "comparativo" && <Comparativo d={d} />}
       {tab === "ajustes" && <AjustesHistorico d={d} onMudou={reload} />}
+      {tab === "treino" && <TreinoPaciente d={d} reload={reload} />}
       </div>
     </NutriLayout>
   );

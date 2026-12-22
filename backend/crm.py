@@ -67,6 +67,23 @@ def modulos_de(p: dict) -> list:
     return list(SERVICOS[tipo]["modulos"]) if tipo else ["dieta", "feedback_nutricional"]
 
 
+def acessos_de(p: dict) -> dict:
+    """O que o cliente vê no app: {"dieta": bool, "treino": bool} (chaves do CRM; vêm dos módulos)."""
+    mods = modulos_de(p)
+    return {"dieta": "dieta" in mods, "treino": "treino" in mods}
+
+
+def modulos_por_acesso(dieta: bool, treino: bool) -> list:
+    """Liga/desliga do CRM → módulos, com o feedback certo para a combinação (completo, nutricional ou de treino)."""
+    if dieta and treino:
+        return ["dieta", "treino", "feedback_completo"]
+    if dieta:
+        return ["dieta", "feedback_nutricional"]
+    if treino:
+        return ["treino", "feedback_treino"]
+    return []
+
+
 def nome_plano(tipo: str, nome_gold: Optional[str] = None) -> str:
     if tipo == "gold" and nome_gold in NOMES_GOLD:
         return nome_gold

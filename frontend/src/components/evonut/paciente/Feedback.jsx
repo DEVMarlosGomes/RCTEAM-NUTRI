@@ -71,7 +71,7 @@ export default function Feedback({ onIr }) {
 function Formulario({ info, onEnviado }) {
   const [pagina, setPagina] = useState(1);
   const [r, setR] = useState({ aderencia: null, atrapalhou: [], refeicao_dificil: [], peso: "", fome: null, sono: null, energia: null, intestino: null,
-    agua: null, treinos: null, treino_atrapalhou: [], recado: "" });
+    agua: null, treinos: info.treinos_app != null ? Math.min(info.treinos_app, info.meta_treinos || 5) : null, treino_atrapalhou: [], recado: "" });
   const [fotos, setFotos] = useState({});
   const [fotosAberto, setFotosAberto] = useState(false);
   const [enviando, setEnviando] = useState(false);
@@ -124,6 +124,7 @@ function Formulario({ info, onEnviado }) {
           <Pergunta n={9} titulo={`Treinos feitos (de ${meta})`}>
             <Opcoes valor={r.treinos} opcoes={Array.from({ length: meta + 1 }, (_, i) => [i, String(i)])} onChange={set("treinos")} testid="q-treinos" />
             {r.treinos != null && <div className="mt-1 text-[12.5px] text-gray-400">{r.treinos} de {meta} · {Math.round((r.treinos / meta) * 100)}%</div>}
+            {info.treinos_app != null && <div className="mt-1 text-[12px] text-gray-500" data-testid="treinos-app">{info.treinos_app} {info.treinos_app === 1 ? "treino concluído" : "treinos concluídos"} no app nos últimos 7 dias (já marcado; ajuste se treinou fora do app).</div>}
             {r.treinos != null && r.treinos < meta && (
               <div className="mt-3"><div className="text-[13px] text-gray-300">O que atrapalhou?</div>
                 <Opcoes multi valor={r.treino_atrapalhou} opcoes={info.opcoes.treino_atrapalhou.map((x) => [x, x])} onChange={set("treino_atrapalhou")} /></div>
