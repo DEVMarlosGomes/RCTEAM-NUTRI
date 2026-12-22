@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlarmClock, Check, ChevronDown, FileText, History, Loader2, Pause, Play, PlayCircle, SkipForward, TrendingUp, Trophy } from "lucide-react";
+import { AlarmClock, ArrowLeftRight, BatteryMedium, Check, ChevronDown, FileText, History, Loader2, MessageSquare, Pause, Play, PlayCircle, SkipForward, TrendingUp, Trophy, Video } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
 import { avisoFimDescanso, cargaPrescrita, fmtData, fmtDescanso, fmtKg, urlArquivo } from "@/lib/treino";
@@ -72,12 +72,19 @@ export default function Treino() {
           : <span className="text-rc-blueLight underline">Que horas você treina? (lembrete e linha do dia)</span>}
       </button>
 
+      {d.deload && (
+        <p className="rc-card flex gap-2 border-l-2 border-rc-amber p-3 text-[13px] text-gray-200" data-testid="aviso-deload">
+          <BatteryMedium className="mt-0.5 h-4 w-4 shrink-0 text-rc-amber" />
+          <span>Semana de <b>deload</b> até {fmtData(d.deload.ate)}: use cerca de <b>{d.deload.percentual}%</b> da carga (já preenchido). {d.deload.observacao || "Foco em técnica e recuperação."}</span>
+        </p>
+      )}
       {d.observacoes && <p className="rc-card p-3 text-[13px] text-gray-300">{d.observacoes}</p>}
 
       <ul className="space-y-2">
         {dia.exercicios.map((e, i) => (
           <Exercicio key={e.id} e={e} n={i + 1} ficha={d} dia={dia} aberto={aberto === e.id} onAbrir={() => setAberto(aberto === e.id ? null : e.id)}
-            onVideo={() => setVideo(e)} onDescanso={iniciarDescanso} onSalvo={(series) => setD((cur) => ({
+            deload={d.deload} videos={(d.videos || []).filter((v) => v.exercicio_nome === e.nome)} onVideoEnviado={carregar}
+            onVideo={(alt) => setVideo(alt || e)} onDescanso={iniciarDescanso} onSalvo={(series) => setD((cur) => ({
               ...cur, dias: cur.dias.map((x) => (x.id !== dia.id ? x : { ...x, exercicios: x.exercicios.map((y) => (y.id === e.id ? { ...y, hoje: series.length ? { series } : null } : y)) })),
             }))} />
         ))}
@@ -104,15 +111,23 @@ export default function Treino() {
   );
 }
 
-function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onSalvo }) {
+function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onSalvo, deload, videos, onVideoEnviado }) {
   const base = () => {
     const salvas = e.hoje?.series || [];
     const ref = e.anterior?.series || [];
     const carga = e.sugestao?.sugerida ?? (ref[0]?.carga || cargaPrescrita(e.carga));
+    // deload: a carga de referência vezes o percentual, arredondada para 0,5 kg
+    const reduz = (c) => (deload && c !== "" && c != null ? Math.round((Number(c) * deload.percentual) / 50) / 2 : c);
+    const br = (v) => (v === "" || v == null ? "" : String(v).replace(".", ","));
     return Array.from({ length: Math.max(e.series || 1, salvas.length) }, (_, i) => ({
-      carga: salvas[i]?.carga ?? ref[i]?.carga ?? carga ?? "", reps: salvas[i]?.reps ?? "", feita: !!salvas[i],
+      carga: br(salvas[i]?.carga ?? reduz(ref[i]?.carga ?? carga)), reps: salvas[i]?.reps ?? "", feita: !!salvas[i],
     }));
   };
+  const [substituto, setSubstituto] = useState(e.hoje?.substituiu ? e.hoje.exercicio_nome : null);
+  const [trocar, setTrocar] = useState(false);
+  const [enviandoVideo, setEnviandoVideo] = useState(false);
+  const arqVideo = useRef(null);
+  const alt = substituto ? (e.alternativas || []).find((x) => x.nome === substituto) : null;
   const [linhas, setLinhas] = useState(base);
   const [dif, setDif] = useState(e.hoje?.dificuldade ?? null);
   const [salvando, setSalvando] = useState(false);
@@ -120,11 +135,11 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
   const feitas = linhas.filter((l) => l.feita).length;
   const temVideo = e.video_arquivo || e.video_url;
 
-  const salvar = async (novas, novaDif = dif) => {
+  const salvar = async (novas, novaDif = dif, subst = substituto) => {
     setSalvando(true);
     try {
       const series = novas.filter((l) => l.feita).map((l) => ({ carga: Number(String(l.carga).replace(",", ".")) || 0, reps: Number(l.reps) || 0 }));
-      const { data } = await api.put("/patient/treino/series", { ficha_id: ficha.id, dia_id: dia.id, exercicio_id: e.id, series, dificuldade: novaDif });
+      const { data } = await api.put("/patient/treino/series", { ficha_id: ficha.id, dia_id: dia.id, exercicio_id: e.id, series, dificuldade: novaDif, substituto: subst });
       if (data.recorde && data.recorde.carga !== recordeAvisado.current) {
         recordeAvisado.current = data.recorde.carga;
         toast.success(`🏆 Recorde no ${data.recorde.exercicio}: ${fmtKg(data.recorde.carga)} (antes ${fmtKg(data.recorde.anterior)})`, { duration: 6000 });
@@ -133,6 +148,22 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
     } catch (err) { toast.error(formatApiError(err.response?.data?.detail)); } finally { setSalvando(false); }
   };
   const alterar = (i, campo, v) => setLinhas((cur) => cur.map((l, j) => (j === i ? { ...l, [campo]: v } : l)));
+  const escolherTroca = (nome) => {
+    setSubstituto(nome);
+    setTrocar(false);
+    if (linhas.some((l) => l.feita)) salvar(linhas, dif, nome);
+    toast.success(nome ? `Hoje você faz ${nome} no lugar.` : `Voltou para ${e.nome}.`);
+  };
+  const enviarVideo = async (file) => {
+    if (!file) return;
+    if (file.size > 60 * 1024 * 1024) { toast.error("Vídeo grande demais (máximo 60 MB). Grave só uma série."); return; }
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("exercicio", e.nome);
+    setEnviandoVideo(true);
+    try { await api.post("/patient/treino/videos", fd); toast.success("Vídeo enviado! O Rogério comenta por aqui."); onVideoEnviado?.(); }
+    catch (err) { toast.error(formatApiError(err.response?.data?.detail)); } finally { setEnviandoVideo(false); }
+  };
   const marcar = (i) => {
     const l = linhas[i];
     if (!l.feita && !l.reps) { toast.info("Coloque quantas repetições você fez."); return; }
@@ -149,7 +180,8 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
           {feitas && feitas >= linhas.length ? <Check className="h-3.5 w-3.5" /> : n}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[15px] font-semibold text-white">{e.nome}</span>
+          <span className="block text-[15px] font-semibold text-white">{substituto || e.nome}</span>
+          {substituto && <span className="block text-[12px] text-rc-amber">no lugar de {e.nome}</span>}
           <span className="mt-0.5 block text-[13px] text-gray-400 tabular">
             {e.series} × {e.reps}{e.carga ? ` · ${e.carga}${/kg/i.test(e.carga) ? "" : " kg"}` : ""} · descanso {fmtDescanso(e.descanso_s)}
             {e.metodo ? ` · ${e.metodo}` : ""}
@@ -163,7 +195,8 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
           {e.observacao && <p className="mb-2 text-[13px] text-gray-300">{e.observacao}</p>}
           {e.instrucoes && <p className="mb-2 text-[12.5px] text-gray-400">{e.instrucoes}</p>}
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            {temVideo && <button type="button" onClick={onVideo} className="rc-btn-secondary h-9 text-[12.5px]" data-testid="ver-video"><PlayCircle className="h-4 w-4" /> Ver execução</button>}
+            {(alt ? alt.video_arquivo || alt.video_url : temVideo) && <button type="button" onClick={() => onVideo(alt)} className="rc-btn-secondary h-9 text-[12.5px]" data-testid="ver-video"><PlayCircle className="h-4 w-4" /> Ver execução</button>}
+            {(e.alternativas || []).length > 0 && <button type="button" onClick={() => setTrocar(true)} className="rc-btn-ghost h-9 text-[12.5px]" data-testid="trocar-exercicio"><ArrowLeftRight className="h-4 w-4" /> {substituto ? "Trocado" : "Aparelho ocupado?"}</button>}
             {e.anterior && <span className="text-[12px] text-gray-400">Última vez ({fmtData(e.anterior.data)}): {e.anterior.series.map((s) => `${fmtKg(s.carga)} × ${s.reps}`).join(" · ")}</span>}
           </div>
           {e.sugestao && (
@@ -191,7 +224,22 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
           </ul>
           <div className="mt-2 flex gap-2">
             <button type="button" className="rc-btn-ghost h-9 text-[12.5px]" onClick={() => setLinhas((cur) => [...cur, { carga: cur[cur.length - 1]?.carga ?? "", reps: "", feita: false }])}>+ série</button>
+            <input ref={arqVideo} type="file" accept="video/*" className="hidden" onChange={(ev) => { enviarVideo(ev.target.files?.[0]); ev.target.value = ""; }} />
+            <button type="button" className="rc-btn-ghost ml-auto h-9 text-[12.5px]" onClick={() => arqVideo.current?.click()} disabled={enviandoVideo} data-testid="enviar-video-execucao">
+              {enviandoVideo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Video className="h-4 w-4" />} Mandar vídeo da execução</button>
           </div>
+          {videos?.length > 0 && (
+            <ul className="mt-3 space-y-2" data-testid="videos-execucao">
+              {videos.map((v) => (
+                <li key={v.id} className="border border-[#1A1F26] p-2.5 text-[12.5px]">
+                  <div className="flex items-center justify-between gap-2 text-gray-400"><span><Video className="-mt-0.5 mr-1 inline h-3.5 w-3.5" />Seu vídeo · {new Date(v.enviado_em).toLocaleDateString("pt-BR")}</span>
+                    <a href={urlArquivo(v.video)} target="_blank" rel="noopener noreferrer" className="text-rc-blueLight underline">ver</a></div>
+                  {v.resposta ? <p className="mt-1 text-[13px] text-gray-100"><MessageSquare className="-mt-0.5 mr-1 inline h-3.5 w-3.5 text-rc-blue" /><b>Rogério:</b> {v.resposta}</p>
+                    : <p className="mt-1 text-gray-500">Aguardando o comentário do Rogério.</p>}
+                </li>
+              ))}
+            </ul>
+          )}
           {feitas > 0 && (
             <div className="mt-3">
               <div className="text-[12px] text-gray-400">Como foi?</div>
@@ -204,6 +252,18 @@ function Exercicio({ e, n, ficha, dia, aberto, onAbrir, onVideo, onDescanso, onS
             </div>
           )}
         </div>
+      )}
+      {trocar && (
+        <Folha titulo="Trocar exercício hoje" onFechar={() => setTrocar(false)} testid="folha-trocar">
+          <p className="text-[13px] text-gray-400">{e.alternativas_aprovadas ? "Opções que o Rogério liberou para este exercício." : "Exercícios do mesmo grupo. Prefira o mais parecido."} Vale só para hoje.</p>
+          <ul className="mt-2 divide-y divide-[#1A1F26]">
+            {e.alternativas.map((x) => (
+              <li key={x.nome}><button type="button" onClick={() => escolherTroca(x.nome)} className={`flex min-h-12 w-full items-center justify-between gap-2 text-left text-[14px] ${substituto === x.nome ? "text-rc-blue" : "text-gray-100"}`}>
+                {x.nome}{substituto === x.nome && <Check className="h-4 w-4" />}</button></li>
+            ))}
+          </ul>
+          {substituto && <button type="button" onClick={() => escolherTroca(null)} className="mt-2 text-[13px] text-gray-400 underline">voltar para {e.nome}</button>}
+        </Folha>
       )}
     </li>
   );

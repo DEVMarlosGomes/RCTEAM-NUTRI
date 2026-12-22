@@ -3578,6 +3578,8 @@ async def aluno_hoje(user=Depends(require_patient)):
     regs = {r["idx"]: {k: r.get(k) for k in ("tipo", "de", "para", "texto")} async for r in
             db.refeicao_registros.find({"paciente_id": p["id"], "data": hoje.isoformat()}, {"_id": 0})}
     nov = await db.plano_ajustes.find_one({"paciente_id": p["id"], "publicado": True, "versao": {"$gt": 1}, "visto_em": None}, {"_id": 0, "snapshot": 0}, sort=[("versao", -1)])
+    idxs = {r["idx"] for r in refeicoes}
+    regs = {k: v for k, v in regs.items() if k in idxs}  # marcação de refeição que saiu do plano não conta
     return {**base, "publicado": True, "refeicoes": refeicoes, "registros": {str(k): v for k, v in regs.items()},
             "feitas": len(regs), "agua": {"ml": int(agua.get("ml") or 0), "meta": _meta_agua(p)},
             "ciclo": {"nivel": sit.get("nivel") or sit["chave"], "texto": sit.get("rotulo") or sit.get("texto")} if sit else None,
@@ -3837,7 +3839,7 @@ async def aluno_avisos(user=Depends(require_patient)):
     """Notificações do app: plano atualizado, avaliação publicada, retorno do feedback, renovação, lembretes."""
     pid = user.get("patient_id")
     rows = await db.patient_messages.find({"$or": [{"session_id": f"patient-{user['id']}"}, {"session_id": f"patient-pending-{pid}"}],
-                                           "kind": {"$in": ["plano_atualizado", "treino_atualizado", "avaliacao_publicada", "retorno_feedback", "renovacao", "lembrete_feedback", "resposta_duvida"]}},
+                                           "kind": {"$in": ["plano_atualizado", "treino_atualizado", "correcao_video", "conquista", "avaliacao_publicada", "retorno_feedback", "renovacao", "lembrete_feedback", "resposta_duvida"]}},
                                           {"_id": 0}).sort("created_at", -1).to_list(30)
     return rows
 
@@ -9882,6 +9884,8 @@ async def startup():
     await db.treino_sessoes.create_index([("paciente_id", 1), ("data", -1)])
     await db.treino_exercicios.create_index("chave")
     await db.treino_recordes.create_index([("paciente_id", 1), ("data", -1)])
+    await db.treino_videos.create_index([("paciente_id", 1), ("enviado_em", -1)])
+    await db.conquistas.create_index([("paciente_id", 1), ("chave", 1)], unique=True)
     await db.push_inscricoes.create_index("endpoint", unique=True)
     await db.push_inscricoes.create_index("user_id")
     await db.push_log.create_index("em", expireAfterSeconds=3 * 86400)
@@ -10050,6 +10054,7 @@ async def push_salvar_prefs(payload: PushPrefsIn, user=Depends(get_current_user)
 # aviso do app (patient_messages) → push: título e aba que abre
 PUSH_AVISOS = {
     "plano_atualizado": ("Seu plano foi atualizado", "hoje"), "treino_atualizado": ("Treino novo", "treino"),
+    "correcao_video": ("O Rogério comentou sua execução", "treino"), "conquista": ("Nova conquista", "hoje"),
     "avaliacao_publicada": ("Avaliação publicada", "evolucao"), "retorno_feedback": ("O Rogério respondeu seu feedback", "feedback"),
     "renovacao": ("Seu plano", "hoje"), "lembrete_feedback": ("Feedback semanal", "feedback"), "resposta_duvida": ("Resposta do Rogério", "assistente"),
 }
@@ -10162,7 +10167,7 @@ async def crm_atencao(user=Depends(require_nutritionist)):
         if it.get("servico") and (_dias_desde(it.get("em"), hoje) or 0) <= 30 and not it.get("tratado"):
             alertas.append({"tipo": "interesse", "peso": 5, "texto": f"Quer {'o treino' if it['servico'] == 'treino' else 'a dieta'} também (oferecer o Gold)"})
         if "treino" in mods:
-            ficha = await db.treino_fichas.find_one({"paciente_id": p["id"], "status": "ativa"}, {"_id": 0, "publicado_em": 1})
+            ficha = await db.treino_fichas.find_one({"paciente_id": p["id"], "status": "ativa"}, {"_id": 0, "publicado_em": 1, "fim": 1})
             if ficha:
                 ult = await db.treino_sessoes.find_one({"paciente_id": p["id"]}, {"_id": 0, "data": 1}, sort=[("data", -1)])
                 dias = _dias_desde((ult or {}).get("data") or ficha.get("publicado_em"), hoje)
@@ -10182,6 +10187,15 @@ async def crm_atencao(user=Depends(require_nutritionist)):
                            and e["semanas"][max(e["semanas"])] <= e["semanas"][min(e["semanas"])]]
                 if parados:
                     alertas.append({"tipo": "carga_parada", "peso": 2, "texto": f"Carga parada há 3+ semanas: {', '.join(parados[:3])}"})
+                fim_ficha = crm_mod._data(ficha.get("fim"))
+                if fim_ficha and (fim_ficha - hoje).days <= 7:
+                    falta = (fim_ficha - hoje).days
+                    alertas.append({"tipo": "ficha_vencendo", "peso": 3 if falta < 0 else 2,
+                                    "texto": f"Ficha de treino venceu há {-falta} dias" if falta < 0 else "Ficha de treino vence hoje" if falta == 0
+                                    else f"Ficha de treino vence em {falta} dias: montar a próxima"})
+            nv = await db.treino_videos.count_documents({"paciente_id": p["id"], "resposta": None})
+            if nv:
+                alertas.append({"tipo": "video_pendente", "peso": 4, "texto": f"{nv} {'vídeo' if nv == 1 else 'vídeos'} de execução para comentar"})
         if "dieta" in mods and await _plano_publicado(p):
             ult = await db.refeicao_registros.find_one({"paciente_id": p["id"]}, {"_id": 0, "data": 1}, sort=[("data", -1)])
             dias = _dias_desde((ult or {}).get("data"), hoje)
@@ -10203,7 +10217,9 @@ async def crm_atencao(user=Depends(require_nutritionist)):
                         "aderencia_caindo": f"Oi, {nome}! Vi que as últimas semanas ficaram mais difíceis. O que está pegando? Vamos ajustar juntos.",
                         "aderencia_baixa": f"Oi, {nome}! Vi que a semana foi difícil. O que atrapalhou? Vamos ajustar juntos.",
                         "carga_parada": f"Oi, {nome}! Suas cargas estão estáveis faz umas semanas. Bora ajustar o treino pra voltar a evoluir?",
-                        "feedback_atrasado": f"Oi, {nome}! Falta só seu feedback da semana. Leva 2 minutos no app."}[alertas[0]["tipo"]]
+                        "feedback_atrasado": f"Oi, {nome}! Falta só seu feedback da semana. Leva 2 minutos no app.",
+                        "ficha_vencendo": f"Oi, {nome}! Seu bloco de treino está terminando. Já estou montando o próximo!",
+                        "video_pendente": f"Oi, {nome}! Vi seu vídeo de execução, já te respondo pelo app."}[alertas[0]["tipo"]]
             saida.append({"id": p["id"], "nome": p.get("nome"), "telefone": p.get("telefone"), "servico": crm_mod.servico_de(p),
                           "acessos": crm_mod.acessos_de(p), "alertas": alertas, "peso": sum(a["peso"] for a in alertas), "mensagem": sugestao})
     saida.sort(key=lambda x: -x["peso"])
@@ -10276,6 +10292,159 @@ def _oferta_para(p: dict, mods: list) -> Optional[dict]:
     return {"servico": falta, "enviado": False}
 
 
+# ── Constância: sequência, calendário do mês e conquistas ──────────────────
+CONQUISTAS = [
+    # chave, título, descrição, módulo (None = todos)
+    ("primeiro_treino", "Primeiro treino", "Concluiu o primeiro treino no app", "treino"),
+    ("treinos_10", "10 treinos", "10 treinos concluídos", "treino"),
+    ("treinos_50", "50 treinos", "50 treinos concluídos", "treino"),
+    ("treinos_100", "100 treinos", "100 treinos concluídos", "treino"),
+    ("semana_perfeita", "Semana perfeita", "Bateu a meta de treinos numa semana", "treino"),
+    ("primeiro_recorde", "Primeiro recorde", "Bateu a maior carga num exercício", "treino"),
+    ("recordes_10", "10 recordes", "10 recordes de carga", "treino"),
+    ("refeicoes_100", "100 refeições no plano", "100 refeições seguidas como o plano", "dieta"),
+    ("agua_7", "Hidratado", "7 dias com a meta de água", None),
+    ("sequencia_7", "7 dias seguidos", "Uma semana inteira sem falhar", None),
+    ("sequencia_30", "30 dias seguidos", "Um mês inteiro sem falhar", None),
+    ("feedbacks_4", "Presente", "4 feedbacks semanais enviados", None),
+]
+REFEICOES_DIA_ATIVO = 2  # refeições marcadas como o plano para o dia contar na sequência
+
+
+async def _dias_de_constancia(p: dict, de: date, ate: date) -> dict:
+    """Por dia: treino concluído, refeições no plano e água na meta. Dia ativo = treino, 2+ refeições no plano ou água na meta."""
+    dias: dict = {}
+    a, b = de.isoformat(), ate.isoformat()
+    for d in await db.treino_sessoes.distinct("data", {"paciente_id": p["id"], "data": {"$gte": a, "$lte": b}}):
+        dias.setdefault(d, {})["treino"] = True
+    async for r in db.refeicao_registros.find({"paciente_id": p["id"], "data": {"$gte": a, "$lte": b}, "conta_como_plano": True}, {"_id": 0, "data": 1}):
+        x = dias.setdefault(r["data"], {})
+        x["refeicoes"] = x.get("refeicoes", 0) + 1
+    meta = _meta_agua(p)
+    async for r in db.agua_registros.find({"paciente_id": p["id"], "data": {"$gte": a, "$lte": b}}, {"_id": 0, "data": 1, "ml": 1}):
+        if int(r.get("ml") or 0) >= meta:
+            dias.setdefault(r["data"], {})["agua"] = True
+    for x in dias.values():
+        x["ativo"] = bool(x.get("treino") or x.get("refeicoes", 0) >= REFEICOES_DIA_ATIVO or x.get("agua"))
+    return dias
+
+
+def _sequencias(ativos: set, hoje: date) -> tuple:
+    """(atual, melhor). Hoje ainda em aberto não quebra a sequência: conta a partir de ontem."""
+    atual, d = 0, hoje if hoje.isoformat() in ativos else hoje - timedelta(days=1)
+    while d.isoformat() in ativos:
+        atual, d = atual + 1, d - timedelta(days=1)
+    melhor = corrida = 0
+    anterior = None
+    for s in sorted(ativos):
+        x = date.fromisoformat(s)
+        corrida = corrida + 1 if anterior and (x - anterior).days == 1 else 1
+        melhor, anterior = max(melhor, corrida), x
+    return atual, melhor
+
+
+@api.get("/patient/constancia")
+async def aluno_constancia(mes: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"), user=Depends(require_patient)):
+    """Sequência de dias, calendário do mês e conquistas. Conquista nova vira aviso no app (e push);
+    na primeira vez, o que já foi conquistado entra em silêncio (sem enxurrada de avisos)."""
+    p = await _paciente_do_aluno(user)
+    hoje = _hoje_br()
+    mods = crm_mod.modulos_de(p)
+    hist = await _dias_de_constancia(p, hoje - timedelta(days=400), hoje)
+    ativos = {d for d, x in hist.items() if x["ativo"]}
+    atual, melhor = _sequencias(ativos, hoje)
+    # calendário do mês pedido
+    ini = date.fromisoformat(f"{mes}-01") if mes else hoje.replace(day=1)
+    fim = (ini.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    cal = await _dias_de_constancia(p, ini, min(fim, hoje)) if ini <= hoje else {}
+    calendario = [{"data": (ini + timedelta(days=i)).isoformat(), **cal.get((ini + timedelta(days=i)).isoformat(), {})}
+                  for i in range((fim - ini).days + 1)]
+    # conquistas
+    n_treinos = len(await db.treino_sessoes.distinct("data", {"paciente_id": p["id"]}))
+    n_rec = await db.treino_recordes.count_documents({"paciente_id": p["id"]})
+    n_ref = await db.refeicao_registros.count_documents({"paciente_id": p["id"], "conta_como_plano": True})
+    n_agua = sum(1 for x in hist.values() if x.get("agua"))
+    n_fb = await db.feedbacks.count_documents({"paciente_id": p["id"]})
+    semana_perfeita = False
+    if "treino" in mods:
+        meta = await _meta_treinos(p)
+        por_sem: dict = {}
+        for d in await db.treino_sessoes.distinct("data", {"paciente_id": p["id"]}):
+            por_sem.setdefault(_segunda(date.fromisoformat(d)).isoformat(), set()).add(d)
+        semana_perfeita = any(len(v) >= meta for v in por_sem.values())
+    feito = {"primeiro_treino": n_treinos >= 1, "treinos_10": n_treinos >= 10, "treinos_50": n_treinos >= 50, "treinos_100": n_treinos >= 100,
+             "semana_perfeita": semana_perfeita, "primeiro_recorde": n_rec >= 1, "recordes_10": n_rec >= 10, "refeicoes_100": n_ref >= 100,
+             "agua_7": n_agua >= 7, "sequencia_7": melhor >= 7, "sequencia_30": melhor >= 30, "feedbacks_4": n_fb >= 4}
+    salvas = {c["chave"]: c async for c in db.conquistas.find({"paciente_id": p["id"]}, {"_id": 0})}
+    primeira_vez = not salvas and not await db.conquistas_meta.find_one({"_id": p["id"]})
+    agora = iso(now_utc())
+    saida = []
+    for chave, titulo, desc, mod in CONQUISTAS:
+        if mod and mod not in mods:
+            continue
+        if feito[chave] and chave not in salvas:
+            salvas[chave] = {"paciente_id": p["id"], "chave": chave, "em": agora}
+            await db.conquistas.update_one({"paciente_id": p["id"], "chave": chave}, {"$setOnInsert": salvas[chave]}, upsert=True)
+            if not primeira_vez:
+                await _avisar_aluno(p["id"], f"🏆 Conquista: {titulo}. {desc}.", "conquista")
+        saida.append({"chave": chave, "titulo": titulo, "descricao": desc, "conquistada": chave in salvas, "em": (salvas.get(chave) or {}).get("em")})
+    if primeira_vez:
+        await db.conquistas_meta.update_one({"_id": p["id"]}, {"$set": {"iniciado_em": agora}}, upsert=True)
+    return {"sequencia": atual, "melhor": melhor, "hoje_ativo": hoje.isoformat() in ativos, "mes": ini.strftime("%Y-%m"),
+            "calendario": calendario, "conquistas": saida, "regra": f"Conta o dia com treino concluído, {REFEICOES_DIA_ATIVO}+ refeições no plano ou a meta de água."}
+
+
+# ── Lista de compras gerada da dieta ───────────────────────────────────────
+def _fmt_qtd_compra(g: float, ml: float) -> str:
+    partes = []
+    if g:
+        partes.append(f"{g / 1000:.1f} kg".replace(".", ",") if g >= 1000 else f"{int(round(g / 10) * 10 or round(g))} g")
+    if ml:
+        partes.append(f"{ml / 1000:.1f} L".replace(".", ",") if ml >= 1000 else f"{int(round(ml / 10) * 10 or round(ml))} ml")
+    return " + ".join(partes)
+
+
+@api.get("/patient/lista-compras")
+async def aluno_lista_compras(dias: int = Query(default=7, ge=1, le=14), user=Depends(require_patient)):
+    """Soma os alimentos do plano dos próximos N dias (respeita o tipo de cada dia do ciclo de carbo), por grupo."""
+    p = await _paciente_do_aluno(user)
+    await _exigir_modulo(p, "dieta")
+    if not await _plano_publicado(p):
+        return {"publicado": False}
+    hoje = _hoje_br()
+    cache: dict = {}
+    soma: dict = {}
+    for k in range(dias):
+        doc, _ = await _plano_do_dia(p, hoje + timedelta(days=k))
+        if not doc:
+            continue
+        if doc["id"] not in cache:
+            cache[doc["id"]] = await _enrich_plano(doc)
+        for r in cache[doc["id"]].get("refeicoes") or []:
+            for it in r.get("alimentos") or []:
+                nome = _pdfp.nome_generico(it.get("nome") or it.get("alimento_nome") or "").strip()
+                if not nome:
+                    continue
+                chave = nome.lower()
+                x = soma.setdefault(chave, {"nome": nome, "grupo": (it.get("grupo") or "Outros").strip() or "Outros", "g": 0.0, "ml": 0.0, "vezes": 0})
+                q = _coerce_float(it.get("quantidade_g")) or 0
+                if "ml" in str(it.get("medida_nome") or "").lower():
+                    x["ml"] += q
+                else:
+                    x["g"] += q
+                x["vezes"] += 1
+    grupos: dict = {}
+    for x in soma.values():
+        grupos.setdefault(x["grupo"], []).append({"nome": x["nome"], "quantidade": _fmt_qtd_compra(x["g"], x["ml"]) or f"{x['vezes']}×", "vezes": x["vezes"]})
+    return {"publicado": True, "dias": dias, "de": hoje.isoformat(), "ate": (hoje + timedelta(days=dias - 1)).isoformat(),
+            "grupos": [{"grupo": g, "itens": sorted(v, key=lambda i: i["nome"])} for g, v in sorted(grupos.items())]}
+
+
+async def _avisar_nutri(nid: Optional[str], titulo: str, corpo: str, url: str):
+    if nid:
+        await push_mod.enviar(db, {"user_id": nid, "role": "nutritionist"}, titulo, corpo, url, tag="nutri")
+
+
 async def _avisar_aluno(pid: str, texto: str, kind: str):
     pu = await db.users.find_one({"role": "patient", "patient_id": pid}, {"_id": 0, "id": 1})
     await db.patient_messages.insert_one({"id": str(uuid.uuid4()), "session_id": f"patient-{pu['id']}" if pu else f"patient-pending-{pid}",
@@ -10284,7 +10453,7 @@ async def _avisar_aluno(pid: str, texto: str, kind: str):
 
 _treino_router = build_treino_router(db, require_nutritionist, require_patient, SimpleNamespace(
     iso=iso, now_utc=now_utc, hoje_br=_hoje_br, paciente_do_aluno=_paciente_do_aluno, exigir_modulo=_exigir_modulo,
-    modulos_de=crm_mod.modulos_de, jwt_secret=JWT_SECRET, avisar=_avisar_aluno,
+    modulos_de=crm_mod.modulos_de, jwt_secret=JWT_SECRET, avisar=_avisar_aluno, avisar_nutri=_avisar_nutri,
 ))
 
 api.include_router(_dieta_router)

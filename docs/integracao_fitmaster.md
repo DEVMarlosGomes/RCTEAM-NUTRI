@@ -112,3 +112,21 @@ Testado com uma cópia falsa do banco do FitMaster, com os mesmos campos: simula
 - **Troca automática do carbo em dia de treino:** ficou de fora de propósito, porque muda a prescrição. A CONFIRMAR com o Rogério.
 - **Dependência nova:** `pywebpush`. Sem ela, o push fica desligado e o resto funciona.
 
+## 7. Prioridade 2 (dez/2026)
+
+| Função | Onde |
+|---|---|
+| **Constância.** Chip "🔥 N dias seguidos" no Hoje. A folha mostra a sequência atual e a melhor, o calendário do mês (pontos de treino, dieta e água) e 12 conquistas. Dia conta com treino concluído, 2+ refeições no plano ou a meta de água; hoje em aberto não quebra a sequência. Conquista nova vira aviso e push. Na 1ª vez, as já conquistadas entram em silêncio. | `GET /patient/constancia`, coleções `conquistas` e `conquistas_meta`, `paciente/Constancia.jsx` |
+| **Lista de compras.** Soma o plano de 3, 7 ou 14 dias, respeitando o tipo de cada dia do ciclo de carbo. Agrupa pelo grupo do alimento, em g/kg e ml/L. O aluno marca o que comprou (fica no celular) e manda por WhatsApp. As opções de troca não entram. | `GET /patient/lista-compras`, `paciente/ListaCompras.jsx` (botão na aba Dieta) |
+| **Deload.** Na ficha ativa, o Rogério liga o deload (40 a 80% da carga, até uma data). O aluno recebe aviso, vê a faixa na aba Treino e a carga já vem reduzida, sem sugestão de subir. | `PUT /patients/{pid}/treino/fichas/{fid}/deload`, `fichas.deload` |
+| **Ficha vencendo.** Alerta no painel de atenção 7 dias antes do fim da ficha (ou depois de vencida). | `/crm/atencao` (`ficha_vencendo`) |
+| **Volume semanal por grupo muscular.** Colunas das últimas 8 semanas (carga × reps) e divisão por grupo da semana escolhida. O grupo vem da ficha; sem grupo, usa a categoria da biblioteca. | `_historico.volume_semanal`, `VolumeSemanal` em `TreinoPaciente.jsx` |
+| **Troca de exercício pelo aluno.** Aparelho ocupado: o aluno troca só naquele dia. Usa as alternativas que o Rogério aprovou na biblioteca; sem nenhuma aprovada, mostra as da mesma categoria. A série fica gravada com o exercício feito e `substituiu`. | `ExercicioIn.alternativas`, `SeriesIn.substituto`, botão "Aparelho ocupado?" |
+| **Correção de execução por vídeo.** O aluno manda o vídeo de uma série (até 60 MB). O Rogério recebe push, vê o vídeo na aba Treino da ficha e no painel de atenção, e responde; a resposta vira aviso e push. | `POST /patient/treino/videos`, `/patients/{pid}/treino/videos[/{vid}/responder]`, coleção `treino_videos` |
+
+**Correções que apareceram nos testes:**
+- No celular, o aviso flutuante (sonner) passava 16 px da tela. Corrigido em `index.css`.
+- A barra de refeições passava de 100% quando havia marcação de uma refeição que saiu do plano. Agora o Hoje só conta as refeições do plano do dia.
+
+**Ficou para decidir:** ranking entre alunos (com quem aceitar participar); relógio e celular (exige app nativo); gasto calórico do treino na meta (decisão clínica); avaliações e fotos antigas do FitMaster (esperando o banco).
+

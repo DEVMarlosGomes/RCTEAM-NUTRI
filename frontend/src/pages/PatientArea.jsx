@@ -50,7 +50,7 @@ export default function PatientArea() {
     try { localStorage.setItem(CHAVE_VISTO, agora); } catch { /* sem armazenamento */ }
     setTimeout(() => setVisto(agora), 400);
   };
-  const destinoDoAviso = (a) => ({ treino_atualizado: "treino", avaliacao_publicada: "evolucao", retorno_feedback: "feedback", lembrete_feedback: "feedback", resposta_duvida: "assistente" }[a.kind] || "hoje");
+  const destinoDoAviso = (a) => ({ treino_atualizado: "treino", correcao_video: "treino", conquista: "hoje", avaliacao_publicada: "evolucao", retorno_feedback: "feedback", lembrete_feedback: "feedback", resposta_duvida: "assistente" }[a.kind] || "hoje");
 
   const sair = async () => { navigate("/", { replace: true }); await logout(); };
 

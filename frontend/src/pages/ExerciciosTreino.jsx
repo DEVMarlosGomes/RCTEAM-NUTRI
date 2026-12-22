@@ -6,7 +6,7 @@ import NutriLayout from "@/components/evonut/NutriLayout";
 import { VideoExercicio } from "@/components/evonut/paciente/Treino";
 import { api, formatApiError } from "@/lib/evo-api";
 
-const VAZIO = { nome: "", categoria: "FUNCIONAL", grupo_muscular: "", descricao: "", instrucoes: "", video_url: "" };
+const VAZIO = { nome: "", categoria: "FUNCIONAL", grupo_muscular: "", descricao: "", instrucoes: "", video_url: "", alternativas: [] };
 
 /**
  * Treino › Exercícios (integração FitMaster): biblioteca usada nas fichas. Os do sistema servem de base; editar um deles
@@ -74,7 +74,12 @@ export default function ExerciciosTreino() {
 }
 
 function EditarExercicio({ e, cfg, onFechar, onSalvo }) {
-  const [f, setF] = useState({ ...VAZIO, ...Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v ?? ""])) });
+  const [f, setF] = useState({ ...VAZIO, ...Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v ?? ""])), alternativas: e.alternativas || [] });
+  const [mesmaCat, setMesmaCat] = useState([]);
+  useEffect(() => {
+    api.get("/treino/exercicios", { params: { categoria: f.categoria } }).then((r) => setMesmaCat((r.data || []).filter((x) => x.chave !== e.chave))).catch(() => {});
+  }, [f.categoria, e.chave]);
+  const alternarAlt = (id) => setF((c) => ({ ...c, alternativas: c.alternativas.includes(id) ? c.alternativas.filter((x) => x !== id) : [...c.alternativas, id].slice(0, 12) }));
   const [salvando, setSalvando] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const arquivo = useRef(null);
@@ -82,7 +87,8 @@ function EditarExercicio({ e, cfg, onFechar, onSalvo }) {
 
   const salvar = async () => {
     setSalvando(true);
-    const corpo = { nome: f.nome, categoria: f.categoria, grupo_muscular: f.grupo_muscular || null, descricao: f.descricao || null, instrucoes: f.instrucoes || null, video_url: f.video_url || null };
+    const corpo = { nome: f.nome, categoria: f.categoria, grupo_muscular: f.grupo_muscular || null, descricao: f.descricao || null, instrucoes: f.instrucoes || null, video_url: f.video_url || null,
+      alternativas: f.alternativas };
     try {
       const { data } = e.id ? await api.put(`/treino/exercicios/${e.id}`, corpo) : await api.post("/treino/exercicios", corpo);
       toast.success(e.sistema ? "Salvo como a sua versão do exercício." : "Exercício salvo.");
@@ -118,6 +124,16 @@ function EditarExercicio({ e, cfg, onFechar, onSalvo }) {
           <label className="block"><span className="rc-label">Grupo muscular</span><input className="rc-input h-10" value={f.grupo_muscular} onChange={set("grupo_muscular")} /></label>
           <label className="block sm:col-span-2"><span className="rc-label">Como executar (o aluno vê)</span><textarea className="rc-input min-h-[72px]" value={f.instrucoes} onChange={set("instrucoes")} /></label>
           <label className="block sm:col-span-2"><span className="rc-label">Link do YouTube</span><input className="rc-input h-10" value={f.video_url} onChange={set("video_url")} placeholder="https://youtu.be/..." /></label>
+        </div>
+        <div className="mt-3" data-testid="alternativas">
+          <span className="rc-label">Pode trocar por (aparelho ocupado)</span>
+          <p className="text-[12px] text-gray-500">Sem nenhuma marcada, o aluno vê os exercícios da mesma categoria.</p>
+          <div className="mt-1.5 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+            {mesmaCat.map((x) => (
+              <button key={x.id} type="button" onClick={() => alternarAlt(x.id)} aria-pressed={f.alternativas.includes(x.id)}
+                className={`min-h-8 border px-2.5 text-[12.5px] ${f.alternativas.includes(x.id) ? "border-rc-blue bg-rc-blue/15 text-white" : "border-white/[0.1] text-gray-400"}`}>{x.nome}</button>
+            ))}
+          </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#1A1F26] pt-3">
           <input ref={arquivo} type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" onChange={(ev) => { enviarVideo(ev.target.files?.[0]); ev.target.value = ""; }} />

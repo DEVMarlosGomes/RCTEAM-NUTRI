@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Archive, ArrowDown, ArrowUp, Check, Copy, Dumbbell, FileSpreadsheet, FileText, KeyRound, Loader2, Pencil, Plus, Send, Trash2, Upload, X,
+  Archive, ArrowDown, ArrowUp, BatteryMedium, Check, Copy, Dumbbell, FileSpreadsheet, FileText, KeyRound, Loader2, Pencil, Plus, Send, Trash2, Trophy, Upload, Video, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/evo-api";
@@ -85,8 +85,49 @@ export default function TreinoPaciente({ d, reload }) {
         </div>
       )}
 
+      <VideosParaCorrigir pid={p.id} />
       <HistoricoAluno h={hist} />
     </div>
+  );
+}
+
+/** Correção de execução: vídeos que o aluno mandou (pendentes primeiro) com resposta que vira aviso no app. */
+function VideosParaCorrigir({ pid }) {
+  const [lista, setLista] = useState(null);
+  const [textos, setTextos] = useState({});
+  const [enviando, setEnviando] = useState(null);
+  const carregar = useCallback(() => { api.get(`/patients/${pid}/treino/videos`).then((r) => setLista(r.data || [])).catch(() => setLista([])); }, [pid]);
+  useEffect(() => { carregar(); }, [carregar]);
+  if (!lista?.length) return null;
+  const ordenados = [...lista].sort((a, b) => (!!a.resposta - !!b.resposta) || String(b.enviado_em).localeCompare(String(a.enviado_em)));
+  const responder = async (v) => {
+    setEnviando(v.id);
+    try { await api.post(`/patients/${pid}/treino/videos/${v.id}/responder`, { texto: textos[v.id] }); toast.success("Comentário enviado ao aluno."); carregar(); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } finally { setEnviando(null); }
+  };
+  const pend = lista.filter((v) => !v.resposta).length;
+  return (
+    <section className="rc-card p-4 sm:p-5" data-testid="videos-para-corrigir">
+      <h3 className="rc-h3"><Video className="-mt-1 mr-1.5 inline h-4 w-4 text-rc-blue" />Vídeos de execução{pend ? <span className="ml-2 text-[13px] font-normal text-rc-amber">{pend} para comentar</span> : ""}</h3>
+      <ul className="mt-3 grid gap-3 lg:grid-cols-2">
+        {ordenados.slice(0, 10).map((v) => (
+          <li key={v.id} className="border border-[#1A1F26] p-3">
+            <div className="flex items-baseline justify-between gap-2 text-[13px]"><b className="text-white">{v.exercicio_nome}</b>
+              <span className="text-gray-500">{new Date(v.enviado_em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span></div>
+            <video src={urlArquivo(v.video)} controls playsInline preload="metadata" className="mt-2 aspect-video w-full bg-black" />
+            {v.comentario && <p className="mt-1 text-[12.5px] text-gray-400">“{v.comentario}”</p>}
+            {v.resposta ? <p className="mt-2 text-[13px] text-gray-200"><Check className="-mt-0.5 mr-1 inline h-3.5 w-3.5 text-rc-blue" />{v.resposta}</p> : (
+              <div className="mt-2">
+                <textarea className="rc-input min-h-[60px]" placeholder="Ex.: desce mais devagar e mantém as escápulas encaixadas." value={textos[v.id] || ""}
+                  onChange={(e) => setTextos((t) => ({ ...t, [v.id]: e.target.value }))} />
+                <button type="button" onClick={() => responder(v)} disabled={!textos[v.id]?.trim() || enviando === v.id} className="rc-btn-primary mt-2 h-9 text-[12.5px]">
+                  {enviando === v.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Enviar comentário</button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -122,6 +163,11 @@ function AcessoApp({ pid, temConta, email, onCriado }) {
 
 function CartaoFicha({ f, pid, ocupado, acao, onEditar }) {
   const [st, cls] = STATUS[f.status] || STATUS.rascunho;
+  const [deloadAberto, setDeloadAberto] = useState(false);
+  const [pct, setPct] = useState(60);
+  const [ate, setAte] = useState(() => { const d = new Date(); d.setDate(d.getDate() + 6); return d.toLocaleDateString("en-CA"); });
+  const hojeISO = new Date().toLocaleDateString("en-CA");
+  const deloadAtivo = f.deload?.ativo && f.deload.ate >= hojeISO;
   const pdf = useRef(null);
   const base = `/patients/${pid}/treino/fichas/${f.id}`;
   const enviarPdf = (file) => {
@@ -141,7 +187,7 @@ function CartaoFicha({ f, pid, ocupado, acao, onEditar }) {
           </div>
           <div className="mt-1 text-[12.5px] text-gray-400">
             {[f.objetivo, f.nivel, f.inicio && `de ${fmtData(f.inicio)}`, f.fim && `até ${fmtData(f.fim)}`].filter(Boolean).join(" · ")}
-            {f.publicado_em ? `${f.objetivo || f.nivel || f.inicio ? " · " : ""}publicada em ${new Date(f.publicado_em).toLocaleDateString("pt-BR")}` : ""}
+            {f.publicado_em ? `${f.objetivo || f.nivel || f.inicio || f.fim ? " · " : ""}publicada em ${new Date(f.publicado_em).toLocaleDateString("pt-BR")}` : ""}
           </div>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -151,10 +197,27 @@ function CartaoFicha({ f, pid, ocupado, acao, onEditar }) {
               className="rc-btn-primary h-9 text-[12.5px]" data-testid="publicar-ficha">{ocupado === `pub-${f.id}` ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Publicar</button>
           )}
           <button type="button" onClick={() => acao(`dup-${f.id}`, () => api.post(`${base}/duplicar`), "Cópia criada em rascunho.")} disabled={!!ocupado} className="rc-btn-ghost h-9 w-9 p-0" title="Duplicar" aria-label="Duplicar"><Copy className="h-4 w-4" /></button>
+          {f.status === "ativa" && !deloadAtivo && <button type="button" onClick={() => setDeloadAberto((v) => !v)} className="rc-btn-ghost h-9 text-[12.5px]" data-testid="abrir-deload"><BatteryMedium className="h-4 w-4" /> Deload</button>}
           {f.status === "ativa" && <button type="button" onClick={() => acao(`arq-${f.id}`, () => api.post(`${base}/arquivar`), "Ficha arquivada (o aluno fica sem treino ativo).")} disabled={!!ocupado} className="rc-btn-ghost h-9 w-9 p-0" title="Arquivar" aria-label="Arquivar"><Archive className="h-4 w-4" /></button>}
           {f.status !== "ativa" && <button type="button" onClick={() => { if (window.confirm(`Apagar a ficha "${f.nome}"?`)) acao(`del-${f.id}`, () => api.delete(base), "Ficha apagada."); }} disabled={!!ocupado} className="rc-btn-ghost h-9 w-9 p-0 text-rc-coral" title="Apagar" aria-label="Apagar"><Trash2 className="h-4 w-4" /></button>}
         </div>
       </div>
+      {deloadAtivo && (
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-rc-amber" data-testid="deload-ativo">
+          <BatteryMedium className="h-4 w-4" />Deload até {fmtData(f.deload.ate)}: o aluno vê as cargas a {f.deload.percentual}%.
+          <button type="button" className="text-gray-400 underline" onClick={() => acao(`dl-${f.id}`, () => api.put(`${base}/deload`, { ativo: false }), "Deload encerrado.")}>encerrar</button>
+        </p>
+      )}
+      {deloadAberto && !deloadAtivo && (
+        <div className="mt-2 flex flex-wrap items-end gap-2 border border-[#1A1F26] p-3" data-testid="form-deload">
+          <label className="block"><span className="rc-label">Carga</span>
+            <select className="rc-input h-10" value={pct} onChange={(e) => setPct(Number(e.target.value))}>{[40, 50, 60, 70, 80].map((x) => <option key={x} value={x}>{x}% da carga</option>)}</select></label>
+          <label className="block"><span className="rc-label">Até</span><input type="date" className="rc-input h-10" value={ate} min={hojeISO} onChange={(e) => setAte(e.target.value)} /></label>
+          <button type="button" className="rc-btn-primary h-10" onClick={() => acao(`dl-${f.id}`, () => api.put(`${base}/deload`, { ativo: true, percentual: pct, ate }), "Deload ligado: o aluno foi avisado.").then(() => setDeloadAberto(false))}>
+            <Check className="h-4 w-4" /> Ligar deload</button>
+          <span className="w-full text-[12px] text-gray-500">O app do aluno mostra o aviso, preenche a carga com o percentual e não sugere subir.</span>
+        </div>
+      )}
       <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {(f.dias || []).map((dia) => (
           <div key={dia.id} className="border border-[#1A1F26] p-3">
@@ -321,6 +384,13 @@ function HistoricoAluno({ h }) {
         <span className="text-[13px] text-gray-400">Esta semana <b className="tabular text-white">{h.semana}</b></span>
         <span className="text-[13px] text-gray-400">Últimos 30 dias <b className="tabular text-white">{h.ultimos_30}</b></span>
       </div>
+      {(h.volume_semanal || []).some((w) => w.total) && <VolumeSemanal semanas={h.volume_semanal} />}
+      {h.recordes?.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-gray-300" data-testid="recordes-aluno">
+          <span className="rc-label">Recordes</span>
+          {h.recordes.slice(0, 6).map((x) => <span key={`${x.exercicio_chave}-${x.data}`}><Trophy className="-mt-0.5 mr-1 inline h-3.5 w-3.5 text-rc-amber" />{x.exercicio_nome} {fmtKg(x.carga)} <span className="text-gray-500">{fmtData(x.data)}</span></span>)}
+        </div>
+      )}
       {!h.sessoes.length && !h.evolucao.length ? <p className="mt-2 text-[13px] text-gray-500">Nenhum treino registrado no app ainda.</p> : (
         <div className="mt-3 grid gap-4 lg:grid-cols-2">
           <div>
@@ -355,3 +425,65 @@ function HistoricoAluno({ h }) {
     </section>
   );
 }
+
+const kg = (v) => `${Math.round(v).toLocaleString("pt-BR")} kg`;
+
+/**
+ * Volume semanal (carga × repetições) das últimas 8 semanas: uma série, colunas na cor da marca, dica por coluna.
+ * Clicar numa semana abre a divisão por grupo muscular (barras horizontais com o número ao lado: também é a tabela).
+ */
+function VolumeSemanal({ semanas }) {
+  const ultimaComDado = [...semanas].reverse().find((w) => w.total) || semanas[semanas.length - 1];
+  const [sel, setSel] = useState(ultimaComDado.semana);
+  const [dica, setDica] = useState(null);
+  const max = Math.max(...semanas.map((w) => w.total), 1);
+  const atual = semanas.find((w) => w.semana === sel) || ultimaComDado;
+  const grupos = Object.entries(atual.grupos || {});
+  const maxG = Math.max(...grupos.map(([, v]) => v), 1);
+  const ALT = 120;
+  return (
+    <div className="mt-3" data-testid="volume-semanal">
+      <div className="rc-label">Volume por semana <span className="normal-case tracking-normal text-gray-500">(carga × repetições · toque numa semana para ver por grupo)</span></div>
+      <div className="relative mt-2">
+        <div className="flex items-end gap-0.5 border-b border-white/[0.08]" style={{ height: ALT }} role="list">
+          {semanas.map((w) => {
+            const alt = w.total ? Math.max(3, Math.round((w.total / max) * (ALT - 18))) : 0;
+            const ativo = w.semana === sel;
+            const rotulo = `Semana de ${fmtData(w.semana)}: ${w.total ? kg(w.total) : "sem registro"}`;
+            return (
+              <button key={w.semana} type="button" role="listitem" aria-label={rotulo} aria-pressed={ativo} onClick={() => setSel(w.semana)}
+                onPointerEnter={() => setDica(w)} onPointerLeave={() => setDica(null)} onFocus={() => setDica(w)} onBlur={() => setDica(null)}
+                className="group flex h-full flex-1 flex-col items-center justify-end outline-none">
+                {ativo && w.total > 0 && <span className="mb-1 text-[11px] tabular text-gray-200">{(w.total / 1000).toFixed(1).replace(".", ",")} t</span>}
+                <span className={`w-full max-w-[24px] rounded-t-[4px] transition-opacity ${ativo ? "bg-rc-blue" : "bg-rc-blue/55 group-hover:bg-rc-blue/80"} group-focus-visible:ring-2 group-focus-visible:ring-white/60`}
+                  style={{ height: alt }} />
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-1 flex gap-0.5">{semanas.map((w) => <span key={w.semana} className="flex-1 text-center text-[10.5px] tabular text-gray-500">{fmtData(w.semana)}</span>)}</div>
+        {dica && (
+          <div className="pointer-events-none absolute left-1/2 top-0 z-10 -translate-x-1/2 border border-[#2B3440] bg-[#0B0D10] px-2.5 py-1.5 text-[12px] shadow-lg" role="status">
+            <b className="tabular text-white">{dica.total ? kg(dica.total) : "sem registro"}</b> <span className="text-gray-400">· semana de {fmtData(dica.semana)}</span>
+            {Object.entries(dica.grupos || {}).slice(0, 3).map(([g, v]) => <div key={g} className="text-gray-400"><span className="tabular text-gray-200">{kg(v)}</span> {g}</div>)}
+          </div>
+        )}
+      </div>
+      {grupos.length > 0 && (
+        <table className="mt-3 w-full text-[12.5px]" data-testid="volume-grupos">
+          <caption className="mb-1 text-left text-gray-400">Semana de {fmtData(atual.semana)} por grupo muscular</caption>
+          <tbody>
+            {grupos.map(([g, v]) => (
+              <tr key={g}>
+                <th scope="row" className="w-28 py-0.5 pr-2 text-left font-normal text-gray-300">{g}</th>
+                <td className="py-0.5"><span className="block h-2 rounded-r-[4px] bg-rc-blue/70" style={{ width: `${Math.max(2, (v / maxG) * 100)}%` }} /></td>
+                <td className="w-24 py-0.5 pl-2 text-right tabular text-gray-200">{kg(v)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+

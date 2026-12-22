@@ -5,6 +5,7 @@ import { api, formatApiError } from "@/lib/evo-api";
 import { reduzirFoto } from "@/lib/fotos";
 import { textoMudanca } from "../dieta/RegistrarAjuste";
 import AvisosCelular from "./AvisosCelular";
+import { ChipSequencia } from "./Constancia";
 import FotosProtocolo from "./FotosProtocolo";
 import ResumoSemana from "./ResumoSemana";
 import { Eyebrow, Folha, NIVEL_CARBO } from "./ui";
@@ -66,6 +67,7 @@ export default function Hoje({ onIr }) {
     <div className="space-y-3" data-testid="aba-hoje">
       <Eyebrow className="pt-1 text-gray-400">{d.cabecalho}</Eyebrow>
       <AvisosCelular />
+      <ChipSequencia />
       <ResumoSemana />
 
       {d.novidade && (
@@ -120,7 +122,7 @@ export default function Hoje({ onIr }) {
 
       {!d.sem_dieta && <section className="rc-card p-4">
         <div className="flex items-baseline justify-between"><Eyebrow>{linhaTreino ? "Seu dia" : "Refeições"}</Eyebrow><span className="text-[13px] tabular text-white" data-testid="progresso-refeicoes">{d.feitas} de {d.refeicoes.length}</span></div>
-        <div className="mt-2 h-1.5 bg-white/[0.06]"><div className="h-full bg-rc-blue" style={{ width: `${d.refeicoes.length ? (d.feitas / d.refeicoes.length) * 100 : 0}%` }} /></div>
+        <div className="mt-2 h-1.5 bg-white/[0.06]"><div className="h-full bg-rc-blue" style={{ width: `${d.refeicoes.length ? Math.min(100, (d.feitas / d.refeicoes.length) * 100) : 0}%` }} /></div>
         <ul className="mt-3 divide-y divide-[#1A1F26]">
           {d.refeicoes.flatMap((r, i) => {
             const reg = d.registros[String(r.idx)];

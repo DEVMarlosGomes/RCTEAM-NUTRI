@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeftRight, Download, Loader2 } from "lucide-react";
+import { ArrowLeftRight, Download, Loader2, ShoppingCart } from "lucide-react";
 import { api } from "@/lib/evo-api";
+import ListaCompras from "./ListaCompras";
 import { Eyebrow, Folha, baixarPdf } from "./ui";
 
 const CURTO = { alto: "alto", medio: "médio", baixo: "baixo" };
@@ -11,6 +12,7 @@ export default function Dieta() {
   const [d, setD] = useState(null);
   const [troca, setTroca] = useState(null);
   const [baixando, setBaixando] = useState(false);
+  const [compras, setCompras] = useState(false);
   useEffect(() => {
     api.get("/patient/dieta", { params: dia == null ? {} : { dia } }).then((r) => setD(r.data)).catch(() => setD({ publicado: false }));
   }, [dia]);
@@ -22,7 +24,9 @@ export default function Dieta() {
       <div className="flex items-end justify-between gap-2 pt-1">
         <div><Eyebrow>Minha dieta{d.versao ? ` · plano v${d.versao}` : ""}</Eyebrow>
           <div className="mt-1 text-[13px] text-gray-400">{d.kcal ? `${d.kcal.toLocaleString("pt-BR")} kcal no dia` : ""}{d.tipo ? ` · ${d.tipo}` : ""}</div></div>
+        <button type="button" onClick={() => setCompras(true)} className="rc-btn-ghost h-9 shrink-0 text-[12.5px]" data-testid="abrir-lista-compras"><ShoppingCart className="h-4 w-4" /> Lista de compras</button>
       </div>
+      {compras && <ListaCompras onFechar={() => setCompras(false)} />}
       {d.dias?.length > 0 && (
         <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none]" role="tablist" aria-label="Dia da semana" data-testid="seletor-dias">
           {d.dias.map((x) => {

@@ -291,3 +291,8 @@
   body { background: white !important; color: black !important; }
   .no-print { display: none !important; }
 }
+
+/* sonner no celular soma left/right com width:100% e o aviso passa 16 px da tela (empurra o menu de baixo para fora) */
+@media (max-width: 600px) {
+  [data-sonner-toaster] { width: auto !important; }
+}

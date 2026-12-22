@@ -5,7 +5,7 @@ Um app só: o aluno vê a aba Treino quando o módulo "treino" está ligado no C
 Arquivos (vídeo do exercício, PDF do aeróbico) ficam no GridFS do próprio Mongo, porque o disco do Render é apagado a
 cada deploy. Vídeo e PDF saem por link assinado (`?t=`), porque <video> e <a download> não mandam o token.
 
-Coleções: treino_exercicios, treino_fichas, treino_series, treino_sessoes (+ GridFS treino_arquivos).
+Coleções: treino_exercicios, treino_fichas, treino_series, treino_sessoes, treino_recordes, treino_videos (+ GridFS treino_arquivos).
 """
 import re
 import unicodedata
@@ -217,6 +217,7 @@ class ExercicioIn(BaseModel):
     instrucoes: Optional[str] = None
     video_url: Optional[str] = None
     imagem_url: Optional[str] = None
+    alternativas: List[str] = Field(default_factory=list, max_length=12)  # ids da biblioteca que o aluno pode usar no lugar
 
 
 class ExercicioFicha(BaseModel):
@@ -256,6 +257,18 @@ class SeriesIn(BaseModel):
     exercicio_id: str
     series: List[Dict[str, float]] = Field(default_factory=list, max_length=20)
     dificuldade: Optional[int] = Field(default=None, ge=1, le=5)
+    substituto: Optional[str] = Field(default=None, max_length=120)  # aparelho ocupado: fez outro exercício no lugar
+
+
+class DeloadIn(BaseModel):
+    ativo: bool
+    percentual: int = Field(default=60, ge=30, le=95)
+    ate: Optional[str] = None
+    observacao: Optional[str] = Field(default=None, max_length=300)
+
+
+class RespostaVideoIn(BaseModel):
+    texto: str = Field(min_length=1, max_length=2000)
 
 
 class HorarioIn(BaseModel):
@@ -272,7 +285,8 @@ class ConcluirIn(BaseModel):
 
 
 def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRouter:
-    """`h`: iso, now_utc, hoje_br, paciente_do_aluno, exigir_modulo, modulos_de, jwt_secret, avisar(pid, texto, kind)."""
+    """`h`: iso, now_utc, hoje_br, paciente_do_aluno, exigir_modulo, modulos_de, jwt_secret, avisar(pid, texto, kind),
+    avisar_nutri(nid, titulo, corpo, url)."""
     router = APIRouter()
     bucket = AsyncIOMotorGridFSBucket(db, bucket_name="treino_arquivos")
 
@@ -490,12 +504,31 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
                                                    "arquivado": {"$ne": True}}, {"_id": 0}):
             if e["chave"] not in lib or not e.get("sistema"):
                 lib[e["chave"]] = e
+        todos = await db.treino_exercicios.find({"$or": [{"sistema": True}, {"nutricionista_id": nid}], "arquivado": {"$ne": True}},
+                                                {"_id": 0, "id": 1, "nome": 1, "chave": 1, "categoria": 1, "video_url": 1, "video_arquivo_id": 1,
+                                                 "instrucoes": 1, "descricao": 1, "sistema": 1}).to_list(3000)
+        por_id = {x["id"]: x for x in todos}
+        unicos = {}
+        for x in sorted(todos, key=lambda x: x.get("sistema", False), reverse=True):  # o próprio vence o do sistema
+            unicos[x["chave"]] = x
+
+        def _alt(x):
+            return {"nome": x["nome"], "video_url": x.get("video_url"), "video_arquivo": _link(x.get("video_arquivo_id")),
+                    "instrucoes": x.get("instrucoes") or x.get("descricao")}
         for d in dias:
             for e in d["exercicios"]:
                 b = lib.get(sem_acento(e["nome"])) or {}
                 e["video_arquivo"] = _link(b.get("video_arquivo_id"))
                 e["video_url"] = e.get("video_url") or b.get("video_url")
                 e["instrucoes"] = b.get("instrucoes") or b.get("descricao")
+                aprovadas = [por_id[i] for i in b.get("alternativas") or [] if i in por_id]
+                if aprovadas:
+                    e["alternativas"], e["alternativas_aprovadas"] = [_alt(x) for x in aprovadas], True
+                elif b.get("categoria"):
+                    mesmas = [x for x in unicos.values() if x.get("categoria") == b["categoria"] and x["chave"] != b.get("chave")]
+                    e["alternativas"], e["alternativas_aprovadas"] = [_alt(x) for x in mesmas[:8]], False
+                else:
+                    e["alternativas"], e["alternativas_aprovadas"] = [], False
         return dias
 
     def _resumo(f: dict) -> dict:
@@ -643,6 +676,39 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         await db.treino_fichas.update_one({"id": fid}, {"$set": {"aerobico_pdf": None}})
         return {"ok": True}
 
+    @router.put("/patients/{pid}/treino/fichas/{fid}/deload")
+    async def deload_ficha(pid: str, fid: str, payload: DeloadIn, user=Depends(require_nutritionist)):
+        """Semana de descanso ativo: o app do aluno mostra o aviso e já preenche a carga com o percentual (sem sugerir subir)."""
+        await _paciente(pid, user)
+        f = await _ficha(pid, fid)
+        valor = None
+        if payload.ativo:
+            ate = payload.ate or (h.hoje_br() + timedelta(days=6)).isoformat()
+            valor = {"ativo": True, "percentual": payload.percentual, "ate": ate[:10], "observacao": (payload.observacao or "").strip() or None,
+                     "desde": h.hoje_br().isoformat()}
+        await db.treino_fichas.update_one({"id": fid}, {"$set": {"deload": valor}})
+        if valor and f.get("status") == "ativa":
+            await h.avisar(pid, f"Semana de deload até {valor['ate'][8:10]}/{valor['ate'][5:7]}: use cerca de {valor['percentual']}% da carga.", "treino_atualizado")
+        return _resumo(await _ficha(pid, fid))
+
+    def _video_publico(v: dict) -> dict:
+        return {**{k: x for k, x in v.items() if k != "_id"}, "video": _link(v.get("arquivo_id"))}
+
+    @router.get("/patients/{pid}/treino/videos")
+    async def videos_do_paciente(pid: str, user=Depends(require_nutritionist)):
+        await _paciente(pid, user)
+        return [_video_publico(v) async for v in db.treino_videos.find({"paciente_id": pid}, {"_id": 0}).sort("enviado_em", -1).limit(50)]
+
+    @router.post("/patients/{pid}/treino/videos/{vid}/responder")
+    async def responder_video(pid: str, vid: str, payload: RespostaVideoIn, user=Depends(require_nutritionist)):
+        await _paciente(pid, user)
+        v = await db.treino_videos.find_one({"id": vid, "paciente_id": pid}, {"_id": 0})
+        if not v:
+            raise HTTPException(404, "Vídeo não encontrado")
+        await db.treino_videos.update_one({"id": vid}, {"$set": {"resposta": payload.texto.strip(), "respondido_em": h.iso(h.now_utc())}})
+        await h.avisar(pid, f"O Rogério comentou sua execução do {v['exercicio_nome']}. Veja na aba Treino.", "correcao_video")
+        return _video_publico(await db.treino_videos.find_one({"id": vid}, {"_id": 0}))
+
     async def _historico(pid: str, limite: int = 60) -> dict:
         sessoes = await db.treino_sessoes.find({"paciente_id": pid}, {"_id": 0}).sort("concluido_em", -1).to_list(limite)
         evolucao: Dict[str, Dict[str, Any]] = {}
@@ -662,7 +728,31 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         hoje = h.hoje_br()
         seg = hoje - timedelta(days=hoje.weekday())
         recordes = await db.treino_recordes.find({"paciente_id": pid}, {"_id": 0, "paciente_id": 0}).sort("data", -1).to_list(30)
-        return {"sessoes": sessoes, "evolucao": lista, "recordes": recordes,
+        # volume (carga × reps) por semana e grupo muscular nas últimas 8 semanas; o grupo vem da ficha (ou da biblioteca)
+        grupo_de = {}
+        async for f in db.treino_fichas.find({"paciente_id": pid}, {"_id": 0, "dias": 1}):
+            for d in f.get("dias") or []:
+                for e in d.get("exercicios") or []:
+                    if (e.get("grupo_muscular") or "").strip():
+                        grupo_de[e["id"]] = e["grupo_muscular"].strip().capitalize()
+                        grupo_de.setdefault(sem_acento(e["nome"]), e["grupo_muscular"].strip().capitalize())
+        cat_lib = {x["chave"]: x["categoria"].capitalize() async for x in db.treino_exercicios.find({}, {"_id": 0, "chave": 1, "categoria": 1})}
+        hoje_d = h.hoje_br()
+        seg0 = hoje_d - timedelta(days=hoje_d.weekday())
+        inicio = seg0 - timedelta(weeks=7)
+        semanas = {(inicio + timedelta(weeks=i)).isoformat(): {} for i in range(8)}
+        async for r in db.treino_series.find({"paciente_id": pid, "data": {"$gte": inicio.isoformat()}}, {"_id": 0, "data": 1, "exercicio_id": 1,
+                                                                                                         "exercicio_chave": 1, "series": 1}):
+            d = date.fromisoformat(r["data"])
+            sem = (d - timedelta(days=d.weekday())).isoformat()
+            if sem not in semanas:
+                continue
+            g = grupo_de.get(r.get("exercicio_id")) or grupo_de.get(r.get("exercicio_chave")) or cat_lib.get(r.get("exercicio_chave")) or "Outros"
+            vol = sum(max(0.0, float(s.get("carga") or 0)) * max(0, int(s.get("reps") or 0)) for s in r.get("series") or [])
+            semanas[sem][g] = semanas[sem].get(g, 0) + vol
+        volume_semanal = [{"semana": k, "total": round(sum(v.values())), "grupos": {g: round(x) for g, x in sorted(v.items(), key=lambda i: -i[1])}}
+                          for k, v in semanas.items()]
+        return {"sessoes": sessoes, "evolucao": lista, "recordes": recordes, "volume_semanal": volume_semanal,
                 "semana": sum(1 for s in sessoes if s.get("data", "") >= seg.isoformat()),
                 "ultimos_30": sum(1 for s in sessoes if s.get("data", "") >= (hoje - timedelta(days=30)).isoformat())}
 
@@ -732,10 +822,40 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
                 e["sugestao"] = sugestao_carga(hist, e.get("reps"))
                 e["hoje"] = regs_hoje.get(e["id"])
         concluidos_hoje = await db.treino_sessoes.distinct("dia_id", {"paciente_id": p["id"], "data": hoje})
+        dl = f.get("deload") or {}
+        deload = dl if dl.get("ativo") and dl.get("ate", "") >= hoje else None
+        if deload:
+            for d in dias:
+                for e in d["exercicios"]:
+                    e["sugestao"] = None
+        videos = [_video_publico(v) async for v in db.treino_videos.find({"paciente_id": p["id"]}, {"_id": 0}).sort("enviado_em", -1).limit(20)]
         return {"publicado": True, "id": f["id"], "nome": f["nome"], "versao": f.get("versao"), "objetivo": f.get("objetivo"), "nivel": f.get("nivel"),
                 "observacoes": f.get("observacoes"), "aerobico": f.get("aerobico"), "aerobico_pdf": _link((f.get("aerobico_pdf") or {}).get("arquivo_id")),
                 "dias": dias, "dia_sugerido": proximo_dia(dias, (ultima or {}).get("dia_id")), "concluidos_hoje": concluidos_hoje,
-                "semana": await treinos_na_semana(p["id"], h.hoje_br()), "horario": p.get("treino_horario") or None}
+                "semana": await treinos_na_semana(p["id"], h.hoje_br()), "horario": p.get("treino_horario") or None,
+                "deload": deload, "videos": videos}
+
+    @router.post("/patient/treino/videos", status_code=201)
+    async def aluno_enviar_video(file: UploadFile = File(...), exercicio: str = Form(..., max_length=120), comentario: Optional[str] = Form(None),
+                                 user=Depends(require_patient)):
+        """Correção de execução: o aluno grava a série e o Rogério comenta (o comentário volta como aviso no app)."""
+        p = await _aluno(user)
+        tipo = (file.content_type or "").lower()
+        if tipo not in VIDEO_TIPOS:
+            raise HTTPException(400, "Envie um vídeo MP4, WebM ou MOV.")
+        file.file.seek(0, 2)
+        tamanho = file.file.tell()
+        file.file.seek(0)
+        if tamanho > VIDEO_MAX:
+            raise HTTPException(413, f"Vídeo grande demais (máximo {VIDEO_MAX // (1024 * 1024)} MB). Grave só uma série.")
+        nid = p.get("nutricionista_id")
+        arq = await _guardar(file.file, file.filename or "execucao.mp4", tipo, nid or "")
+        doc = {"id": str(uuid.uuid4()), "paciente_id": p["id"], "nutricionista_id": nid, "exercicio_nome": nome_exercicio(exercicio),
+               "comentario": (comentario or "").strip()[:500] or None, "arquivo_id": arq, "enviado_em": h.iso(h.now_utc()), "resposta": None, "respondido_em": None}
+        await db.treino_videos.insert_one(dict(doc))
+        await h.avisar_nutri(nid, "Vídeo de execução", f"{(p.get('nome') or '').split(' ')[0]} mandou a execução do {doc['exercicio_nome']}.",
+                             f"/pacientes/{p['id']}")
+        return _video_publico(doc)
 
     @router.put("/patient/treino/horario")
     async def aluno_horario(payload: HorarioIn, user=Depends(require_patient)):
@@ -782,13 +902,16 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         hoje = h.hoje_br().isoformat()
         chave = {"paciente_id": p["id"], "ficha_id": f["id"], "exercicio_id": ex["id"], "data": hoje}
         if not series:
+            antigo = await db.treino_series.find_one(chave, {"_id": 0, "exercicio_chave": 1})
             await db.treino_series.delete_one(chave)
-            await db.treino_recordes.delete_one({"paciente_id": p["id"], "exercicio_chave": sem_acento(ex["nome"]), "data": hoje})
+            await db.treino_recordes.delete_one({"paciente_id": p["id"], "exercicio_chave": (antigo or {}).get("exercicio_chave") or sem_acento(ex["nome"]), "data": hoje})
             return {"ok": True, "series": []}
-        doc = {**chave, "dia_id": dia["id"], "dia_nome": dia["nome"], "exercicio_nome": ex["nome"], "exercicio_chave": sem_acento(ex["nome"]),
+        feito = nome_exercicio(payload.substituto) if (payload.substituto or "").strip() else ex["nome"]
+        doc = {**chave, "dia_id": dia["id"], "dia_nome": dia["nome"], "exercicio_nome": feito, "exercicio_chave": sem_acento(feito),
+               "substituiu": ex["nome"] if feito != ex["nome"] else None,
                "series": series, "dificuldade": payload.dificuldade, "registrado_em": h.iso(h.now_utc())}
         await db.treino_series.update_one(chave, {"$set": doc, "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
-        return {"ok": True, "series": series, "recorde": await _checar_recorde(p["id"], ex["nome"], hoje, series)}
+        return {"ok": True, "series": series, "recorde": await _checar_recorde(p["id"], feito, hoje, series)}
 
     @router.post("/patient/treino/concluir", status_code=201)
     async def aluno_concluir(payload: ConcluirIn, user=Depends(require_patient)):
