@@ -100,6 +100,13 @@ export default function ResponderFeedback({ fid, onFechar }) {
               <div><dt className="rc-label">Refeição difícil</dt><dd className="text-gray-200">{(f.refeicao_dificil || []).join(", ") || "—"}</dd></div>
               <div><dt className="rc-label">Fome · sono · energia · intestino</dt><dd className="tabular text-gray-200">{[f.fome, f.sono, f.energia, f.intestino].map((v) => v ?? "—").join(" · ")}</dd></div>
               <div><dt className="rc-label">Água</dt><dd className="text-gray-200">{f.agua || "—"}{f.aderencia_app != null ? ` · marcou ${f.aderencia_app}% no app` : ""}</dd></div>
+              {(f.treino_cargas || f.treino_dor) && (
+                <div className="sm:col-span-2" data-testid="respostas-treino"><dt className="rc-label">Treino (relatório do app de treino)</dt>
+                  <dd className="text-gray-200">{[f.treino_cargas && `cargas ${f.treino_cargas.toLowerCase()}`, f.treino_intens && `intensidade ${f.treino_intens}/5`,
+                    f.treino_recup && `recuperação ${f.treino_recup}/5`, f.treino_cardio != null && `aeróbio ${f.treino_cardio}`].filter(Boolean).join(" · ")}
+                    {f.treino_dor === "Sim" && <span className="block text-rc-coral">Dor: {(f.treino_onde || []).join(", ").toLowerCase()}{f.treino_sentiu ? ` · “${f.treino_sentiu}”` : ""}</span>}
+                    {f.treino_txt && <span className="block text-gray-300">“{f.treino_txt}”</span>}</dd></div>
+              )}
               {f.recado && <div className="sm:col-span-2"><dt className="rc-label">Recado</dt><dd className="text-gray-100">“{f.recado}”</dd></div>}
             </dl>
             {fotos.length > 0 && (

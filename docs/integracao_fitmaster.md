@@ -1,5 +1,8 @@
 # Integração FitMaster (treino) + RCTEAM-NUTRI (dieta): um app só
 
+> **Atualização (22/12/2026):** o Rogério entregou o app de treino como protótipo aprovado. Agora o treino do RCTEAM é o app dele (ver [treino-app/README.md](treino-app/README.md)). Segundo o documento técnico dele, "não há treinos reais para migrar": a migração do FitMaster deixou de ser necessária. O módulo descrito abaixo saiu dos menus.
+
+
 O Rogério Costa atende os dois tipos de cliente no RCTEAM. Quem fecha o Gold usa treino e dieta. Quem fecha só um serviço tem só aquele liberado. No CRM, ele liga ou desliga cada um. O treino do FitMaster (`DEVMarlosGomes/fitmaster`) foi trazido para dentro do RCTEAM. Depois da migração dos dados, o FitMaster pode ser desligado.
 
 ---
@@ -139,4 +142,21 @@ Testado com uma cópia falsa do banco do FitMaster, com os mesmos campos: simula
 | **Gasto estimado do treino.** Ao concluir, se houver de 10 a 240 min entre a 1ª série e a conclusão: 5 MET × peso × horas. Aparece só para o Rogério, no histórico da ficha, como referência. Não muda a meta da dieta. | `treino_sessoes.duracao_min` / `kcal_estimado` |
 
 **Ainda fora:** relógio e dados de saúde do celular (exige app nativo); usar o gasto do treino para ajustar a dieta (decisão clínica do Rogério).
+
+## 9. Testes no repositório e simulação com dados reais
+
+- **`backend/tests/test_e2e.py`** roda os 5 cenários de ponta a ponta (`tests/e2e/cenario_*.py`, mais de 150 verificações):
+  - treino;
+  - migração;
+  - avisos e atenção;
+  - prioridade 2;
+  - etapa 3.
+
+  Cada cenário roda num processo próprio, contra um MongoDB **só de teste**, porque os cenários apagam e recriam bancos inteiros. Sem `TEST_MONGO_URL`, os testes são pulados.
+  ```
+  mongod --dbpath <pasta-vazia> --port 27099
+  TEST_MONGO_URL=mongodb://127.0.0.1:27099 pytest tests/test_e2e.py tests/test_treino.py -v
+  ```
+- **Simulação da migração com dados no formato real** (22/12/2026, cópia de testes do FitMaster no MongoDB local; nada gravado, conferido pelas contagens do destino). Resultado: 5 alunos, 4 fichas, 10 registros de séries, 6 treinos concluídos, 15 fotos, 2 vídeos, 2 PDFs de aeróbico, 3 relatos e 3 feedbacks, sem erro e sem arquivo faltando. A cópia local não é a produção: o "Rogério Costa" ali não tem alunos.
+- `tests/test_iter2.py` (antigo) não carrega no Windows sem GTK (WeasyPrint). Não tem relação com o treino.
 

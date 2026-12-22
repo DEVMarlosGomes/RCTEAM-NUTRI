@@ -7,6 +7,8 @@ import { Eyebrow, Folha } from "./ui";
 
 const ADERENCIA = [[100, "100%"], [75, "75%"], [50, "50%"], [40, "Menos de 50%"]];
 const ESCALAS = [["fome", "Fome", "1 = nenhuma · 5 = muita"], ["sono", "Sono", "1 = péssimo · 5 = ótimo"], ["energia", "Energia", "1 = baixa · 5 = alta"], ["intestino", "Intestino", "1 = preso · 5 = ótimo"]];
+const SO_DIETA = ["fome", "intestino"]; // quem tem só treino não responde
+const CARGAS = [["Subiram", "Subiram"], ["Mantiveram", "Mantiveram"], ["Caíram", "Caíram"]];
 const STATUS = [["enviado", "Enviado"], ["em_analise", "Em análise"], ["respondido", "Respondido"]];
 const dmBR = (iso) => (iso ? `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}` : "");
 
@@ -71,18 +73,27 @@ export default function Feedback({ onIr }) {
 function Formulario({ info, onEnviado }) {
   const [pagina, setPagina] = useState(1);
   const [r, setR] = useState({ aderencia: null, atrapalhou: [], refeicao_dificil: [], peso: "", fome: null, sono: null, energia: null, intestino: null,
-    agua: null, treinos: info.treinos_app != null ? Math.min(info.treinos_app, info.meta_treinos || 5) : null, treino_atrapalhou: [], recado: "" });
+    agua: null, treinos: info.treinos_app != null ? Math.min(info.treinos_app, info.meta_treinos || 5) : null, treino_atrapalhou: [], recado: "",
+    treino_cargas: null, treino_intens: null, treino_recup: null, treino_dor: null, treino_onde: [], treino_sentiu: "", treino_cardio: null, treino_txt: "" });
   const [fotos, setFotos] = useState({});
   const [fotosAberto, setFotosAberto] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const set = (k) => (v) => setR((c) => ({ ...c, [k]: v }));
   const meta = info.meta_treinos || 5;
   const sit = info.situacao || {};
-  const pagina1Ok = r.aderencia != null && r.peso && r.fome && r.sono && r.energia;
+  const dieta = info.dieta !== false;
+  const escalas = ESCALAS.filter(([k]) => dieta || !SO_DIETA.includes(k));
+  const prox = (dieta ? 4 : 2) + escalas.length; // número da 1ª pergunta da página 2 (as do treino são T1…T7)
+  const pagina1Ok = (!dieta || (r.aderencia != null && r.fome)) && r.peso && r.sono && r.energia;
+  const dor = r.treino_dor === "Sim";
+  const pagina2Ok = !info.treino || (r.treinos != null && r.treino_cargas && r.treino_intens && r.treino_recup && r.treino_dor
+    && (!dor || (r.treino_onde.length && r.treino_sentiu.trim())) && (!info.cardio_meta || r.treino_cardio != null));
   const enviar = async () => {
     setEnviando(true);
     try {
-      await api.post("/patient/feedback", { ...r, peso: r.peso ? Number(String(r.peso).replace(",", ".")) : null, fotos });
+      const t = info.treino ? {} : { treinos: null, treino_atrapalhou: [], treino_cargas: null, treino_intens: null, treino_recup: null, treino_dor: null, treino_onde: [], treino_sentiu: null, treino_cardio: null, treino_txt: null };
+      await api.post("/patient/feedback", { ...r, ...t, aderencia: dieta ? r.aderencia : null, treino_onde: dor ? r.treino_onde : [], treino_sentiu: dor ? r.treino_sentiu : null,
+        peso: r.peso ? Number(String(r.peso).replace(",", ".")) : null, fotos });
       toast.success("Feedback enviado! O Rogério responde por aqui.");
       onEnviado();
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } finally { setEnviando(false); }
@@ -94,7 +105,7 @@ function Formulario({ info, onEnviado }) {
       <p className="mt-1 text-[12.5px] text-gray-500">Leva 1 a 2 minutos · {pagina} de 2</p>
       {pagina === 1 ? (
         <>
-          <Pergunta n={1} titulo="Quanto do plano você seguiu?" dica={info.aderencia_app != null ? `Pelo que você marcou no app: ${info.aderencia_app}%` : null}>
+          {dieta && <><Pergunta n={1} titulo="Quanto do plano você seguiu?" dica={info.aderencia_app != null ? `Pelo que você marcou no app: ${info.aderencia_app}%` : null}>
             <Opcoes valor={r.aderencia} opcoes={ADERENCIA} onChange={set("aderencia")} testid="q-aderencia" />
             {r.aderencia != null && r.aderencia < 100 && (
               <div className="mt-3"><div className="text-[13px] text-gray-300">O que atrapalhou?</div>
@@ -104,43 +115,35 @@ function Formulario({ info, onEnviado }) {
           <Pergunta n={2} titulo="Alguma refeição foi difícil?">
             <Opcoes multi valor={r.refeicao_dificil} opcoes={[...info.refeicoes.map((x) => [x, x]), ["Nenhuma", "Nenhuma"]]}
               onChange={(v) => set("refeicao_dificil")(v.includes("Nenhuma") && !r.refeicao_dificil.includes("Nenhuma") ? ["Nenhuma"] : v.filter((x) => x !== "Nenhuma"))} />
-          </Pergunta>
-          <Pergunta n={3} titulo="Peso em jejum" dica="Em jejum, logo após acordar.">
+          </Pergunta></>}
+          <Pergunta n={dieta ? 3 : 1} titulo="Peso em jejum" dica="Em jejum, logo após acordar.">
             <div className="mt-2 flex items-center gap-2"><input inputMode="decimal" className="rc-input h-12 w-32 text-[18px]" value={r.peso} onChange={(e) => set("peso")(e.target.value)} placeholder="68,4" aria-label="Peso em jejum" data-testid="q-peso" /><span className="text-gray-400">kg</span></div>
           </Pergunta>
-          {ESCALAS.map(([k, rot, dica], i) => (
-            <Pergunta key={k} n={4 + i} titulo={rot} dica={dica}>
+          {escalas.map(([k, rot, dica], i) => (
+            <Pergunta key={k} n={(dieta ? 4 : 2) + i} titulo={rot} dica={dica}>
               <Opcoes valor={r[k]} opcoes={[1, 2, 3, 4, 5].map((v) => [v, String(v)])} onChange={set(k)} testid={`q-${k}`} />
             </Pergunta>
           ))}
           <button type="button" onClick={() => { setPagina(2); window.scrollTo({ top: 0, behavior: "smooth" }); }} disabled={!pagina1Ok} className="rc-btn-primary mt-2 h-12 w-full" data-testid="continuar-feedback">Continuar</button>
-          {!pagina1Ok && <p className="mt-2 text-center text-[12px] text-gray-500">Responda plano, peso, fome, sono e energia para continuar.</p>}
+          {!pagina1Ok && <p className="mt-2 text-center text-[12px] text-gray-500">{dieta ? "Responda plano, peso, fome, sono e energia para continuar." : "Responda peso, sono e energia para continuar."}</p>}
         </>
       ) : (
         <>
-          <Pergunta n={8} titulo="Água por dia">
+          <Pergunta n={prox} titulo="Água por dia">
             <Opcoes valor={r.agua} opcoes={info.opcoes.agua.map((x) => [x, x])} onChange={set("agua")} testid="q-agua" />
           </Pergunta>
-          <Pergunta n={9} titulo={`Treinos feitos (de ${meta})`}>
-            <Opcoes valor={r.treinos} opcoes={Array.from({ length: meta + 1 }, (_, i) => [i, String(i)])} onChange={set("treinos")} testid="q-treinos" />
-            {r.treinos != null && <div className="mt-1 text-[12.5px] text-gray-400">{r.treinos} de {meta} · {Math.round((r.treinos / meta) * 100)}%</div>}
-            {info.treinos_app != null && <div className="mt-1 text-[12px] text-gray-500" data-testid="treinos-app">{info.treinos_app} {info.treinos_app === 1 ? "treino concluído" : "treinos concluídos"} no app nos últimos 7 dias (já marcado; ajuste se treinou fora do app).</div>}
-            {r.treinos != null && r.treinos < meta && (
-              <div className="mt-3"><div className="text-[13px] text-gray-300">O que atrapalhou?</div>
-                <Opcoes multi valor={r.treino_atrapalhou} opcoes={info.opcoes.treino_atrapalhou.map((x) => [x, x])} onChange={set("treino_atrapalhou")} /></div>
-            )}
-          </Pergunta>
-          <Pergunta n={10} titulo="Fotos · 4 posições" dica="Opcional. Sempre no mesmo padrão.">
+          {info.treino && <BlocoTreino r={r} set={set} info={info} meta={meta} dor={dor} />}
+          <Pergunta n={prox + 1} titulo="Fotos · 4 posições" dica="Opcional. Sempre no mesmo padrão.">
             <button type="button" onClick={() => setFotosAberto(true)} className="mt-2 flex min-h-12 w-full items-center gap-3 border border-[#1A1F26] px-3 text-left text-[14px] text-white" data-testid="abrir-fotos">
               <Camera className="h-5 w-5 text-rc-blue" /><span className="flex-1">{Object.keys(fotos).length ? `${Object.keys(fotos).length} de 4 fotos` : "Tirar as fotos da semana"}</span><ChevronRight className="h-4 w-4 text-gray-500" />
             </button>
           </Pergunta>
-          <Pergunta n={11} titulo="Recado" dica="Opcional.">
+          <Pergunta n={prox + 2} titulo="Recado" dica="Opcional.">
             <textarea className="rc-input mt-2 min-h-[80px]" value={r.recado} onChange={(e) => set("recado")(e.target.value)} placeholder="Algo que o Rogério precisa saber?" />
           </Pergunta>
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={() => setPagina(1)} className="rc-btn-ghost h-12">Voltar</button>
-            <button type="button" onClick={enviar} disabled={enviando} className="rc-btn-primary h-12 flex-1" data-testid="enviar-feedback">{enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Enviar feedback</button>
+            <button type="button" onClick={enviar} disabled={enviando || !pagina2Ok} className="rc-btn-primary h-12 flex-1" data-testid="enviar-feedback">{enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Enviar feedback</button>
           </div>
         </>
       )}
@@ -150,6 +153,53 @@ function Formulario({ info, onEnviado }) {
         </Folha>
       )}
     </section>
+  );
+}
+
+/** Bloco de treino = relatório semanal do app de treino do Rogério (mesmas perguntas; vira o relatório no painel de treino dele). */
+function BlocoTreino({ r, set, info, meta, dor }) {
+  const ate = (n) => Array.from({ length: n + 1 }, (_, i) => [i, String(i)]);
+  const escala = [1, 2, 3, 4, 5].map((v) => [v, String(v)]);
+  return (
+    <div data-testid="bloco-treino">
+      <Pergunta n="T1" titulo="Quantos treinos você fez nesta semana?" dica={`de ${meta} planejados`}>
+        <Opcoes valor={r.treinos} opcoes={ate(meta)} onChange={set("treinos")} testid="q-treinos" />
+        {info.treinos_app != null && <div className="mt-1 text-[12px] text-gray-500" data-testid="treinos-app">{info.treinos_app} {info.treinos_app === 1 ? "treino concluído" : "treinos concluídos"} no app nos últimos 7 dias (já marcado; ajuste se treinou fora do app).</div>}
+        {r.treinos != null && r.treinos < meta && (
+          <div className="mt-3"><div className="text-[13px] text-gray-300">O que atrapalhou? <span className="text-gray-500">Pode marcar mais de uma</span></div>
+            <Opcoes multi valor={r.treino_atrapalhou} opcoes={info.opcoes.treino_atrapalhou.map((x) => [x, x])} onChange={set("treino_atrapalhou")} /></div>
+        )}
+      </Pergunta>
+      <Pergunta n="T2" titulo="Como ficaram suas cargas ou repetições em relação à semana passada?">
+        <Opcoes valor={r.treino_cargas} opcoes={CARGAS} onChange={set("treino_cargas")} testid="q-cargas" />
+      </Pergunta>
+      <Pergunta n="T3" titulo="Qual foi a intensidade dos seus treinos?" dica="1 = bem leve · 3 = moderado · 5 = até a falha">
+        <Opcoes valor={r.treino_intens} opcoes={escala} onChange={set("treino_intens")} testid="q-intens" />
+      </Pergunta>
+      <Pergunta n="T4" titulo="Como está sua recuperação entre os treinos?" dica="1 = muito dolorido/cansado · 3 = normal · 5 = totalmente recuperado">
+        <Opcoes valor={r.treino_recup} opcoes={escala} onChange={set("treino_recup")} testid="q-recup" />
+      </Pergunta>
+      <Pergunta n="T5" titulo="Sentiu alguma dor ou lesão durante os treinos?">
+        <Opcoes valor={r.treino_dor} opcoes={[["Não", "Não"], ["Sim", "Sim"]]} onChange={set("treino_dor")} testid="q-dor" />
+        {dor && (
+          <div className="mt-3 space-y-2">
+            <div className="text-[13px] text-gray-300">Onde? <span className="text-gray-500">Pode marcar mais de uma</span></div>
+            <Opcoes multi valor={r.treino_onde} opcoes={(info.opcoes.onde || []).map((x) => [x, x])} onChange={set("treino_onde")} testid="q-onde" />
+            <label className="block"><span className="text-[13px] text-gray-300">Conte rapidamente o que sentiu</span>
+              <input className="rc-input mt-1 h-11" maxLength={200} value={r.treino_sentiu} onChange={(e) => set("treino_sentiu")(e.target.value)} data-testid="q-sentiu" /></label>
+          </div>
+        )}
+      </Pergunta>
+      {info.cardio_meta > 0 && (
+        <Pergunta n="T6" titulo="Quantas sessões de aeróbio você fez nesta semana?" dica={info.cardio_meta === 1 ? "de 1 planejada" : `de ${info.cardio_meta} planejadas`}>
+          <Opcoes valor={r.treino_cardio} opcoes={ate(info.cardio_meta)} onChange={set("treino_cardio")} testid="q-cardio" />
+        </Pergunta>
+      )}
+      <Pergunta n={info.cardio_meta > 0 ? "T7" : "T6"} titulo="Quer comentar algo sobre o treino?" dica="Opcional.">
+        <textarea className="rc-input mt-2 min-h-[72px]" maxLength={600} value={r.treino_txt} onChange={(e) => set("treino_txt")(e.target.value)}
+          placeholder="Ex.: quero trocar o leg press, a máquina vive ocupada" data-testid="q-treino-txt" />
+      </Pergunta>
+    </div>
   );
 }
 
@@ -170,7 +220,7 @@ function Retorno({ fid, onFechar, onIr }) {
           </ol>
           <Eyebrow className="mt-4">Suas respostas</Eyebrow>
           <p className="mt-1 text-[13.5px] text-gray-200">
-            Plano {f.aderencia === 40 ? "< 50" : f.aderencia}%{f.refeicao_dificil?.length && !f.refeicao_dificil.includes("Nenhuma") ? ` · ${f.refeicao_dificil.join(", ").toLowerCase()} difícil` : ""}{f.peso ? ` · ${String(f.peso).replace(".", ",")} kg` : ""}
+            {f.aderencia != null ? `Plano ${f.aderencia === 40 ? "< 50" : f.aderencia}%` : ""}{f.refeicao_dificil?.length && !f.refeicao_dificil.includes("Nenhuma") ? ` · ${f.refeicao_dificil.join(", ").toLowerCase()} difícil` : ""}{f.peso ? ` · ${String(f.peso).replace(".", ",")} kg` : ""}
           </p>
           <p className="text-[13.5px] text-gray-200">{f.treinos != null ? `Treinos ${f.treinos} de ${f.meta_treinos}` : ""}{f.sono ? ` · sono ${f.sono}` : ""}{f.energia ? ` · energia ${f.energia}` : ""}</p>
           {f.retorno ? (

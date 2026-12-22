@@ -41,7 +41,7 @@ const groups = [
   {
     label: "Treino",
     links: [
-      { to: "/treino/exercicios", label: "Exercícios", icon: Dumbbell, testid: "nav-treino-exercicios" },
+      { href: "/treino-app/index.html#inicio", label: "App de treino", icon: Dumbbell, testid: "nav-treino-app" },
     ],
   },
   {
@@ -53,6 +53,16 @@ const groups = [
 ];
 
 function NavItem({ link, onNavigate, compacto }) {
+  if (link.href) {
+    // página à parte (app de treino do Rogério): abre fora do layout do RCTEAM
+    return (
+      <a href={link.href} data-testid={link.testid} title={compacto ? link.label : undefined} aria-label={compacto ? link.label : undefined}
+        className={`group relative flex items-center gap-3 h-11 ${compacto ? "justify-center px-0" : "pl-3 pr-2"} text-[14px] text-gray-400 transition-colors duration-150 hover:text-gray-100 hover:bg-white/[0.04]`}>
+        <link.icon className="w-[17px] h-[17px] shrink-0 text-gray-500 group-hover:text-gray-300" strokeWidth={1.75} />
+        {!compacto && <span className="truncate">{link.label}</span>}
+      </a>
+    );
+  }
   return (
     <NavLink
       to={link.to}
@@ -96,7 +106,7 @@ function SidebarContent({ user, onLogout, onNavigate, compacto }) {
           <div key={g.label} className={gi ? `${compacto ? "mt-3 pt-3" : "mt-5 pt-4"} border-t border-white/[0.05]` : "mt-2"}>
             {!compacto && <div className="px-3 mb-1.5 text-[10.5px] uppercase tracking-[0.16em] text-gray-500">{g.label}</div>}
             <div className="space-y-0.5">
-              {g.links.map((l) => <NavItem key={l.to} link={l} onNavigate={onNavigate} compacto={compacto} />)}
+              {g.links.map((l) => <NavItem key={l.to || l.href} link={l} onNavigate={onNavigate} compacto={compacto} />)}
             </div>
           </div>
         ))}

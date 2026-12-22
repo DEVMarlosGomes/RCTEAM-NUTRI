@@ -5,6 +5,7 @@ import { api, formatApiError } from "@/lib/evo-api";
 import { reduzirFoto } from "@/lib/fotos";
 import { textoMudanca } from "../dieta/RegistrarAjuste";
 import AvisosCelular from "./AvisosCelular";
+import { EmbedTreino } from "./TreinoEmbutido";
 import { ChipSequencia } from "./Constancia";
 import FotosProtocolo from "./FotosProtocolo";
 import ResumoSemana from "./ResumoSemana";
@@ -57,9 +58,9 @@ export default function Hoje({ onIr }) {
     <li key="treino" className="flex min-h-11 items-center gap-3 py-1.5" data-testid="linha-treino">
       {d.treino.feito_hoje ? <Check className="h-4 w-4 shrink-0 text-rc-blue" /> : <Dumbbell className="h-4 w-4 shrink-0 text-rc-blue" />}
       <span className="w-12 shrink-0 text-[12.5px] tabular text-rc-blueLight">{d.treino.horario}</span>
-      <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-white">Treino {d.treino.dia_nome}</span>
+      <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-white">{d.treino.dia_nome}</span>
       {d.treino.feito_hoje ? <span className="text-[12px] text-gray-400">✓ feito</span>
-        : <button type="button" onClick={() => onIr("treino")} className="text-[12px] text-rc-blueLight">abrir</button>}
+        : <button type="button" onClick={() => onIr("treino", null, d.treino.indice)} className="text-[12px] text-rc-blueLight">abrir</button>}
     </li>
   );
 
@@ -89,17 +90,8 @@ export default function Hoje({ onIr }) {
         </div>
       )}
 
-      {d.treino && (
-        <button type="button" onClick={() => onIr("treino")} className="rc-card flex w-full items-center gap-3 p-4 text-left" data-testid="treino-de-hoje">
-          <Dumbbell className={`h-5 w-5 shrink-0 ${d.treino.feito_hoje ? "text-gray-500" : "text-rc-blue"}`} />
-          <span className="min-w-0 flex-1">
-            <Eyebrow className={d.treino.feito_hoje || !d.treino.dia_de_treino ? "" : "text-rc-blue"}>
-              {d.treino.feito_hoje ? "Treino feito hoje" : !d.treino.dia_de_treino ? "Dia de descanso · próximo treino" : `Treino de hoje${d.treino.horario ? ` · ${d.treino.horario}` : ""}`}</Eyebrow>
-            <span className="mt-0.5 block truncate text-[15px] font-semibold text-white">{d.treino.feito_hoje ? d.treino.feito_nome : d.treino.dia_nome}</span>
-            {!d.treino.feito_hoje && <span className="text-[12.5px] text-gray-400">{d.treino.exercicios} {d.treino.exercicios === 1 ? "exercício" : "exercícios"}</span>}
-          </span>
-          <span className="text-[13px] font-semibold text-rc-blueLight">{d.treino.feito_hoje ? <Check className="h-4 w-4 text-rc-blue" /> : "Começar"}</span>
-        </button>
+      {(d.modulos || []).includes("treino") && (
+        <div data-testid="treino-de-hoje"><EmbedTreino modo="painel" /></div>
       )}
 
       {daVez ? (

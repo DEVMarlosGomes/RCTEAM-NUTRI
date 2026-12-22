@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Treino · Rogério Costa</title>
+<link rel="icon" href="/brand/logo-blue.png">
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#fff;font:500 15px Barlow,system-ui,sans-serif}
+  .c{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
+  .r{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.15);border-top-color:#0081FD;animation:g 1s linear infinite}
+  @keyframes g{to{transform:rotate(360deg)}}
+  a{color:#4DA6FF}
+  p{margin:0;max-width:340px;color:#AEB6C1}
+</style>
+</head>
+<body>
+<div class="c" id="c"><div class="r" aria-hidden="true"></div><p id="m">Carregando o seu treino…</p></div>
+<script>
+/* Carregador do app de treino: busca o estado no RCTEAM (o servidor pode estar acordando), grava as configurações do
+   personal no navegador e abre o app.html (protótipo do Rogério + ponte.js). */
+(function () {
+  var API = "";
+  try { API = (localStorage.getItem("rc_api") || "").replace(/\/+$/, ""); } catch (e) {}
+  var m = document.getElementById("m");
+  var CONFIG = ["rc_app_exercicios", "rc_app_ex_musculo", "rc_app_modelos", "rc_app_frases", "rc_app_numeros", "rc_app_tec_video",
+    "rc_app_meu_whats", "rc_app_seg_rep", "rc_app_gasto"];
+  if (!API) { location.replace("/login"); return; }
+  var lento = setTimeout(function () { m.textContent = "Ligando o servidor. Pode levar até um minuto…"; }, 6000);
+  fetch(API + "/api/treino-app/estado", { credentials: "include" }).then(function (r) {
+    if (r.status === 401) { location.replace(location.search.indexOf("aluno") >= 0 ? "/login-paciente" : "/login"); throw null; }
+    if (r.status === 403) return r.json().then(function (j) { throw new Error(j.detail || "Sem acesso ao treino."); });
+    if (!r.ok) throw new Error("Não foi possível abrir o treino agora.");
+    return r.json();
+  }).then(function (j) {
+    clearTimeout(lento);
+    // configurações do personal: as do servidor (e nada de outro usuário que usou este navegador)
+    CONFIG.forEach(function (k) {
+      if (j.config && j.config[k] != null) localStorage.setItem(k, j.config[k]); else localStorage.removeItem(k);
+    });
+    localStorage.removeItem("rc_app_treino"); // o protótipo só usa isso sem banco; aqui o banco é o RCTEAM
+    sessionStorage.setItem("rc_treino_estado", JSON.stringify(j));
+    var hash = location.hash || (j.perfil === "aluno" ? "#aluno-hoje" : "#inicio");
+    location.replace("app.html" + location.search + hash);
+  }).catch(function (e) {
+    clearTimeout(lento);
+    if (!e) return;
+    var c = document.getElementById("c"); c.textContent = "";
+    var p = document.createElement("p"); p.textContent = e.message || "Não foi possível abrir o treino."; c.appendChild(p);
+    var q = document.createElement("p"), t = document.createElement("a"), v = document.createElement("a");
+    t.href = "#"; t.textContent = "Tentar de novo"; t.onclick = function (ev) { ev.preventDefault(); location.reload(); };
+    v.href = "/"; v.textContent = "Voltar";
+    q.appendChild(t); q.appendChild(document.createTextNode(" · ")); q.appendChild(v); c.appendChild(q);
+  });
+})();
+</script>
+</body>
+</html>

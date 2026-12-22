@@ -2,6 +2,8 @@ import axios from "axios";
 
 const BASE = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BASE}/api`;
+// o app de treino do Rogério (public/treino-app/) é uma página à parte e lê daqui o endereço do backend
+try { if (BASE) localStorage.setItem("rc_api", BASE); } catch { /* sem armazenamento */ }
 
 export const api = axios.create({
   baseURL: API,
