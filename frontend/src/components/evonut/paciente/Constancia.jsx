@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Flame, Loader2, Lock, Trophy } from "lucide-react";
+import { ChevronLeft, ChevronRight, Flame, Loader2, Lock, Medal, Trophy } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/evo-api";
 import { Eyebrow, Folha } from "./ui";
 
@@ -86,6 +87,8 @@ export function FolhaConstancia({ inicial, onFechar }) {
         <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-[#4DA6FF]" />água</span>
       </div>
 
+      <Ranking />
+
       <Eyebrow className="mt-5">Conquistas</Eyebrow>
       <ul className="mt-2 grid grid-cols-2 gap-2" data-testid="conquistas">
         {d.conquistas.map((c) => (
@@ -100,3 +103,45 @@ export function FolhaConstancia({ inicial, onFechar }) {
     </Folha>
   );
 }
+
+/** Ranking do mês (só se o Rogério ligou; o aluno escolhe participar). Nome curto: "Maria L." */
+function Ranking() {
+  const [r, setR] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const carregar = useCallback(() => { api.get("/patient/ranking").then((x) => setR(x.data)).catch(() => setR({ ativo: false })); }, []);
+  useEffect(() => { carregar(); }, [carregar]);
+  if (!r?.ativo) return null;
+  const participar = async (sim) => {
+    setSalvando(true);
+    try { await api.put("/patient/ranking", { participar: sim }); toast.success(sim ? "Você entrou no ranking do mês." : "Você saiu do ranking."); carregar(); }
+    catch { toast.error("Não foi possível agora."); } finally { setSalvando(false); }
+  };
+  return (
+    <div className="mt-5" data-testid="ranking">
+      <Eyebrow>Ranking do mês</Eyebrow>
+      {!r.participa ? (
+        <div className="mt-2 border border-[#1A1F26] p-3 text-[13px] text-gray-300">
+          Entre no ranking com os outros alunos do Rogério. Aparece só o seu primeiro nome e a inicial do sobrenome.
+          <button type="button" onClick={() => participar(true)} disabled={salvando} className="rc-btn-secondary mt-2 h-10 w-full" data-testid="entrar-ranking"><Medal className="h-4 w-4" /> Quero participar</button>
+        </div>
+      ) : (
+        <>
+          <ol className="mt-2 divide-y divide-[#1A1F26] border border-[#1A1F26]">
+            {r.top.map((l) => (
+              <li key={`${l.posicao}-${l.nome}`} className={`flex items-center gap-3 px-3 py-2 text-[13.5px] ${l.eu ? "bg-rc-blue/10" : ""}`}>
+                <span className={`w-6 text-center font-semibold tabular ${l.posicao <= 3 ? "text-rc-amber" : "text-gray-500"}`}>{l.posicao}</span>
+                <span className={`min-w-0 flex-1 truncate ${l.eu ? "font-semibold text-white" : "text-gray-200"}`}>{l.nome}{l.eu ? " (você)" : ""}</span>
+                <span className="shrink-0 text-[12px] tabular text-gray-500">{l.treinos} {l.treinos === 1 ? "treino" : "treinos"} · {l.sequencia} {l.sequencia === 1 ? "dia" : "dias"}</span>
+                <b className="w-12 shrink-0 text-right tabular text-white">{l.pontos}</b>
+              </li>
+            ))}
+          </ol>
+          {r.eu && r.eu.posicao > 10 && <p className="mt-1 text-[12.5px] text-gray-300">Você está em {r.eu.posicao}º com {r.eu.pontos} pontos.</p>}
+          <p className="mt-1 text-[11.5px] text-gray-500">{r.regra}</p>
+          <button type="button" onClick={() => participar(false)} disabled={salvando} className="mt-1 text-[12px] text-gray-500 underline">sair do ranking</button>
+        </>
+      )}
+    </div>
+  );
+}
+

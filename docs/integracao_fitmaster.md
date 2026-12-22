@@ -130,3 +130,13 @@ Testado com uma cópia falsa do banco do FitMaster, com os mesmos campos: simula
 
 **Ficou para decidir:** ranking entre alunos (com quem aceitar participar); relógio e celular (exige app nativo); gasto calórico do treino na meta (decisão clínica); avaliações e fotos antigas do FitMaster (esperando o banco).
 
+## 8. Etapa 3 (dez/2026)
+
+| Função | Onde |
+|---|---|
+| **Histórico do FitMaster.** A migração agora traz avaliações físicas, fotos de evolução, relatos e feedbacks semanais (fotos para o GridFS). Ficam só para consulta na aba Treino da ficha ("Histórico do FitMaster"); não se misturam com as avaliações do RCTEAM. Pagamentos, chat e check-ins continuam fora (contados no relatório). | `scripts/migrar_fitmaster.py`, coleção `fitmaster_historico`, `GET /patients/{pid}/treino/fitmaster` |
+| **Ranking entre alunos.** Desligado por padrão: o Rogério liga em Treino › Exercícios. Cada aluno escolhe participar na folha de constância. Mostra só o nome curto ("Maria L."). Pontos do mês: treinos × 10 + dias seguidos × 5 + conquistas × 20 (fórmula do FitMaster adaptada). | `/treino/ranking/config`, `/patient/ranking`, `patients.ranking_participa` |
+| **Gasto estimado do treino.** Ao concluir, se houver de 10 a 240 min entre a 1ª série e a conclusão: 5 MET × peso × horas. Aparece só para o Rogério, no histórico da ficha, como referência. Não muda a meta da dieta. | `treino_sessoes.duracao_min` / `kcal_estimado` |
+
+**Ainda fora:** relógio e dados de saúde do celular (exige app nativo); usar o gasto do treino para ajustar a dieta (decisão clínica do Rogério).
+

@@ -5,7 +5,8 @@ Um app só: o aluno vê a aba Treino quando o módulo "treino" está ligado no C
 Arquivos (vídeo do exercício, PDF do aeróbico) ficam no GridFS do próprio Mongo, porque o disco do Render é apagado a
 cada deploy. Vídeo e PDF saem por link assinado (`?t=`), porque <video> e <a download> não mandam o token.
 
-Coleções: treino_exercicios, treino_fichas, treino_series, treino_sessoes, treino_recordes, treino_videos (+ GridFS treino_arquivos).
+Coleções: treino_exercicios, treino_fichas, treino_series, treino_sessoes, treino_recordes, treino_videos, fitmaster_historico
+(+ GridFS treino_arquivos).
 """
 import re
 import unicodedata
@@ -267,6 +268,35 @@ class DeloadIn(BaseModel):
     observacao: Optional[str] = Field(default=None, max_length=300)
 
 
+class RankingConfigIn(BaseModel):
+    ativo: bool
+
+
+class ParticiparIn(BaseModel):
+    participar: bool
+
+
+MET_MUSCULACAO = 5.0  # estimativa (Compendium: treino de força vigoroso ~5-6 MET)
+
+
+def kcal_estimado(peso_kg: Optional[float], minutos: Optional[float]) -> Optional[int]:
+    """Gasto estimado do treino (MET × peso × horas). Só referência para o Rogério; não mexe na meta da dieta."""
+    if not peso_kg or not minutos or minutos < 10:
+        return None
+    return int(round(MET_MUSCULACAO * float(peso_kg) * min(minutos, 180) / 60))
+
+
+def pontos_ranking(treinos_mes: int, sequencia: int, conquistas: int) -> int:
+    """Pontuação do FitMaster adaptada ao mês: treinos × 10 + dias seguidos × 5 + conquistas × 20."""
+    return treinos_mes * 10 + sequencia * 5 + conquistas * 20
+
+
+def nome_ranking(nome: Optional[str]) -> str:
+    """'Maria Souza Lima' → 'Maria L.' (nunca o nome completo no ranking)."""
+    partes = [x for x in str(nome or "Aluno").split() if x]
+    return f"{partes[0]} {partes[-1][0]}." if len(partes) > 1 else partes[0]
+
+
 class RespostaVideoIn(BaseModel):
     texto: str = Field(min_length=1, max_length=2000)
 
@@ -286,7 +316,7 @@ class ConcluirIn(BaseModel):
 
 def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRouter:
     """`h`: iso, now_utc, hoje_br, paciente_do_aluno, exigir_modulo, modulos_de, jwt_secret, avisar(pid, texto, kind),
-    avisar_nutri(nid, titulo, corpo, url)."""
+    avisar_nutri(nid, titulo, corpo, url), sequencia_de(pid, hoje)."""
     router = APIRouter()
     bucket = AsyncIOMotorGridFSBucket(db, bucket_name="treino_arquivos")
 
@@ -761,6 +791,26 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
         await _paciente(pid, user)
         return await _historico(pid)
 
+    @router.get("/patients/{pid}/treino/fitmaster")
+    async def historico_fitmaster(pid: str, user=Depends(require_nutritionist)):
+        """O que veio do FitMaster e não tem lugar no app novo: avaliações, fotos de evolução, relatos e feedbacks (só leitura)."""
+        await _paciente(pid, user)
+        out = {"avaliacoes": [], "fotos": [], "relatos": [], "feedbacks": []}
+        async for x in db.fitmaster_historico.find({"paciente_id": pid}, {"_id": 0}).sort("data", -1):
+            x["fotos"] = [{"rotulo": f.get("rotulo"), "url": _link(f.get("arquivo_id"))} for f in x.get("fotos") or []]
+            out.setdefault({"avaliacao": "avaliacoes", "foto": "fotos", "relato": "relatos", "feedback": "feedbacks"}.get(x["tipo"], "outros"), []).append(x)
+        return {**out, "total": sum(len(v) for v in out.values())}
+
+    @router.get("/treino/ranking/config")
+    async def ranking_config(user=Depends(require_nutritionist)):
+        return {"ativo": bool(user.get("treino_ranking")),
+                "participantes": await db.patients.count_documents({"nutricionista_id": user["id"], "ranking_participa": True})}
+
+    @router.put("/treino/ranking/config")
+    async def ranking_salvar(payload: RankingConfigIn, user=Depends(require_nutritionist)):
+        await db.users.update_one({"id": user["id"]}, {"$set": {"treino_ranking": payload.ativo}})
+        return {"ativo": payload.ativo}
+
     # ── app do aluno ──
     async def _ficha_ativa(pid: str) -> Optional[dict]:
         return await db.treino_fichas.find_one({"paciente_id": pid, "status": "ativa"}, {"_id": 0}, sort=[("publicado_em", -1)])
@@ -924,9 +974,18 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
             raise HTTPException(404, "Dia de treino não encontrado")
         hoje = h.hoje_br().isoformat()
         regs = await db.treino_series.find({"paciente_id": p["id"], "ficha_id": f["id"], "dia_id": dia["id"], "data": hoje}, {"_id": 0}).to_list(200)
+        inicio = min((r.get("registrado_em") for r in regs if r.get("registrado_em")), default=None)
+        minutos = None
+        if inicio:
+            try:
+                minutos = round((h.now_utc() - datetime.fromisoformat(inicio)).total_seconds() / 60)
+                minutos = minutos if 10 <= minutos <= 240 else None
+            except ValueError:
+                minutos = None
         doc = {"id": str(uuid.uuid4()), "paciente_id": p["id"], "ficha_id": f["id"], "dia_id": dia["id"], "dia_nome": dia["nome"], "data": hoje,
                "esforco": payload.esforco, "recuperacao": payload.recuperacao, "observacao": (payload.observacao or "").strip() or None,
-               **metricas_sessao(regs), "total_exercicios": len(dia.get("exercicios") or []), "concluido_em": h.iso(h.now_utc())}
+               **metricas_sessao(regs), "total_exercicios": len(dia.get("exercicios") or []), "concluido_em": h.iso(h.now_utc()),
+               "duracao_min": minutos, "kcal_estimado": kcal_estimado(p.get("peso"), minutos)}
         await db.treino_sessoes.update_one({"paciente_id": p["id"], "dia_id": dia["id"], "data": hoje}, {"$set": doc}, upsert=True)
         return {**doc, "semana": await treinos_na_semana(p["id"], h.hoje_br())}
 
@@ -934,5 +993,36 @@ def build_treino_router(db, require_nutritionist, require_patient, h) -> APIRout
     async def aluno_historico(user=Depends(require_patient)):
         p = await _aluno(user)
         return await _historico(p["id"])
+
+    @router.put("/patient/ranking")
+    async def aluno_participar(payload: ParticiparIn, user=Depends(require_patient)):
+        p = await h.paciente_do_aluno(user)
+        await db.patients.update_one({"id": p["id"]}, {"$set": {"ranking_participa": payload.participar}})
+        return {"participa": payload.participar}
+
+    @router.get("/patient/ranking")
+    async def aluno_ranking(user=Depends(require_patient)):
+        """Ranking do mês entre os alunos que aceitaram participar (só aparece se o Rogério ligou). Nome curto: 'Maria L.'"""
+        p = await h.paciente_do_aluno(user)
+        nutri = await db.users.find_one({"id": p.get("nutricionista_id")}, {"_id": 0, "treino_ranking": 1}) or {}
+        if not nutri.get("treino_ranking"):
+            return {"ativo": False}
+        if not p.get("ranking_participa"):
+            return {"ativo": True, "participa": False}
+        hoje = h.hoje_br()
+        ini_mes = hoje.replace(day=1).isoformat()
+        linhas = []
+        async for x in db.patients.find({"nutricionista_id": p.get("nutricionista_id"), "ranking_participa": True}, {"_id": 0, "id": 1, "nome": 1}):
+            treinos = len(await db.treino_sessoes.distinct("data", {"paciente_id": x["id"], "data": {"$gte": ini_mes}}))
+            seq = await h.sequencia_de(x["id"], hoje)
+            conq = await db.conquistas.count_documents({"paciente_id": x["id"]})
+            linhas.append({"nome": nome_ranking(x.get("nome")), "eu": x["id"] == p["id"], "treinos": treinos, "sequencia": seq, "conquistas": conq,
+                           "pontos": pontos_ranking(treinos, seq, conq)})
+        linhas.sort(key=lambda l: (-l["pontos"], l["nome"]))
+        for i, l in enumerate(linhas, start=1):
+            l["posicao"] = i
+        eu = next((l for l in linhas if l["eu"]), None)
+        return {"ativo": True, "participa": True, "mes": hoje.strftime("%Y-%m"), "top": linhas[:10], "eu": eu, "total": len(linhas),
+                "regra": "Pontos do mês: treinos × 10 + dias seguidos × 5 + conquistas × 20."}
 
     return router

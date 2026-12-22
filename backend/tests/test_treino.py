@@ -93,3 +93,17 @@ def test_acessos_do_crm():
     assert crm.acessos_de({"servico": {"tipo": "gold"}}) == {"dieta": True, "treino": True}
     assert crm.acessos_de({"servico": {"tipo": "nutricao", "modulos": ["dieta", "treino", "feedback_completo"]}}) == {"dieta": True, "treino": True}
     assert crm.acessos_de({"servico": {"modulos": []}}) == {"dieta": False, "treino": False}
+
+
+def test_gasto_estimado():
+    assert treino.kcal_estimado(80, 60) == 400          # 5 MET × 80 kg × 1 h
+    assert treino.kcal_estimado(80, 300) == 1200        # teto de 3 h
+    assert treino.kcal_estimado(80, 5) is None          # menos de 10 min não estima
+    assert treino.kcal_estimado(None, 60) is None
+
+
+def test_ranking():
+    assert treino.pontos_ranking(8, 5, 2) == 80 + 25 + 40
+    assert treino.nome_ranking("Maria Souza Lima") == "Maria L."
+    assert treino.nome_ranking("João") == "João"
+    assert treino.nome_ranking(None) == "Aluno"

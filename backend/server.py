@@ -9886,6 +9886,7 @@ async def startup():
     await db.treino_recordes.create_index([("paciente_id", 1), ("data", -1)])
     await db.treino_videos.create_index([("paciente_id", 1), ("enviado_em", -1)])
     await db.conquistas.create_index([("paciente_id", 1), ("chave", 1)], unique=True)
+    await db.fitmaster_historico.create_index([("paciente_id", 1), ("data", -1)])
     await db.push_inscricoes.create_index("endpoint", unique=True)
     await db.push_inscricoes.create_index("user_id")
     await db.push_log.create_index("em", expireAfterSeconds=3 * 86400)
@@ -10343,6 +10344,15 @@ def _sequencias(ativos: set, hoje: date) -> tuple:
     return atual, melhor
 
 
+async def _sequencia_de(pid: str, hoje: date) -> int:
+    """Sequência atual de um aluno (janela de 60 dias; usada no ranking)."""
+    p = await db.patients.find_one({"id": pid}, {"_id": 0, "id": 1, "peso": 1})
+    if not p:
+        return 0
+    hist = await _dias_de_constancia(p, hoje - timedelta(days=60), hoje)
+    return _sequencias({d for d, x in hist.items() if x["ativo"]}, hoje)[0]
+
+
 @api.get("/patient/constancia")
 async def aluno_constancia(mes: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"), user=Depends(require_patient)):
     """Sequência de dias, calendário do mês e conquistas. Conquista nova vira aviso no app (e push);
@@ -10454,6 +10464,7 @@ async def _avisar_aluno(pid: str, texto: str, kind: str):
 _treino_router = build_treino_router(db, require_nutritionist, require_patient, SimpleNamespace(
     iso=iso, now_utc=now_utc, hoje_br=_hoje_br, paciente_do_aluno=_paciente_do_aluno, exigir_modulo=_exigir_modulo,
     modulos_de=crm_mod.modulos_de, jwt_secret=JWT_SECRET, avisar=_avisar_aluno, avisar_nutri=_avisar_nutri,
+    sequencia_de=_sequencia_de,
 ))
 
 api.include_router(_dieta_router)

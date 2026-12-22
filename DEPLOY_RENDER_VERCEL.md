@@ -1,5 +1,9 @@
 # Deploy do RC Team Nutri — Render + Vercel
 
+> **Produção hoje (dez/2026):** site em `https://rcteamnutri.vercel.app` (projeto Vercel "rcteamnutri") e backend em
+> `https://rcteam-nutri-1.onrender.com` (saúde em `/health`). Os endereços abaixo são exemplos do passo a passo. Para conferir se um
+> deploy subiu sem login: rota nova respondendo **401** já está no ar; **404** ainda é a versão anterior.
+
 Arquitetura recomendada:
 
 - Backend FastAPI no Render.

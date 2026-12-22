@@ -87,6 +87,7 @@ export default function TreinoPaciente({ d, reload }) {
 
       <VideosParaCorrigir pid={p.id} />
       <HistoricoAluno h={hist} />
+      <HistoricoFitmaster pid={p.id} />
     </div>
   );
 }
@@ -399,7 +400,8 @@ function HistoricoAluno({ h }) {
               {h.sessoes.slice(0, 15).map((s) => (
                 <li key={s.id || `${s.data}-${s.dia_id}`} className="py-1.5 text-[13px]">
                   <div className="flex justify-between gap-3"><span className="text-gray-100"><span className="tabular text-gray-500">{fmtData(s.data)}</span> · {s.dia_nome}</span>
-                    <span className="shrink-0 tabular text-gray-400">{s.volume_kg ? `${Math.round(s.volume_kg).toLocaleString("pt-BR")} kg` : ""}{s.esforco ? ` · esforço ${s.esforco}` : ""}{s.recuperacao ? ` · recup. ${s.recuperacao}` : ""}</span></div>
+                    <span className="shrink-0 tabular text-gray-400">{s.volume_kg ? `${Math.round(s.volume_kg).toLocaleString("pt-BR")} kg` : ""}{s.esforco ? ` · esforço ${s.esforco}` : ""}{s.recuperacao ? ` · recup. ${s.recuperacao}` : ""}
+                      {s.kcal_estimado ? <span title={`Estimativa: ${s.duracao_min} min de treino × 5 MET × peso. Só referência, não muda a meta da dieta.`}> · ≈ {s.kcal_estimado} kcal</span> : ""}</span></div>
                   {s.observacao && <div className="text-[12.5px] text-gray-400">“{s.observacao}”</div>}
                 </li>
               ))}
@@ -484,6 +486,80 @@ function VolumeSemanal({ semanas }) {
         </table>
       )}
     </div>
+  );
+}
+
+const ROTULOS_FM = {
+  assessment_type: "Tipo", weight: "Peso (kg)", height: "Altura (cm)", body_fat_percentage: "% gordura", muscle_mass: "Massa muscular (kg)", bmi: "IMC",
+  chest: "Peito", waist: "Cintura", hip: "Quadril", arm_right: "Braço D", arm_left: "Braço E", thigh_right: "Coxa D", thigh_left: "Coxa E",
+  calf_right: "Panturrilha D", calf_left: "Panturrilha E", fold_chest: "Dobra peitoral", fold_abdominal: "Dobra abdominal", fold_thigh: "Dobra coxa",
+  fold_triceps: "Dobra tríceps", fold_subscapular: "Dobra subescapular", fold_suprailiac: "Dobra suprailíaca", fold_midaxillary: "Dobra axilar média",
+  notes: "Observações", dieta_aderencia: "Dieta (%)", dieta_qualidade: "Dieta", dieta_relato: "Sobre a dieta", treino_aderencia: "Treino (%)",
+  treino_realizados: "Treinos feitos", treino_total_planejados: "Treinos planejados", treino_relato: "Sobre o treino", sono_media_horas: "Sono (h)",
+  sono_qualidade: "Sono", bem_estar_sentimento: "Bem-estar", dificuldades: "Dificuldades", dificuldades_descricao: "Dificuldades (detalhe)",
+  peso_atual: "Peso (kg)", cintura_cm: "Cintura", abdomen_cm: "Abdômen", quadril_cm: "Quadril", general_observations: "Observações",
+  measurements: "Medidas", fasting_weight: "Peso em jejum", waist_circumference: "Cintura", abdominal_circumference: "Abdômen",
+  hip_circumference: "Quadril", answers: "Respostas", scores: "Notas", sono_relato: "Sobre o sono", bem_estar_relato: "Bem-estar (relato)",
+  bem_estar_percepcoes: "Percepções", treino_progressao_carga: "Subiu carga", calorias_semana: "Calorias (semana)", carga_total_semana: "Carga total (semana)",
+  repeticoes_semana: "Repetições (semana)",
+};
+const TIPO_AVALIACAO_FM = { pollock_7: "Pollock 7 dobras", bioimpedance: "Bioimpedância", manual: "Manual" };
+const num = (x) => (typeof x === "number" ? String(x).replace(".", ",") : x);
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+const PULAR_FM = new Set(["created_at", "updated_at", "date", "week_start", "reference_date", "status", "personal_reply", "replied_at"]);
+const valorFM = (v, campo) => (campo === "assessment_type" ? TIPO_AVALIACAO_FM[v] || v : Array.isArray(v) ? v.join(", ")
+  : typeof v === "object" && v ? Object.entries(v).map(([k, x]) => `${ROTULOS_FM[k] || k}: ${typeof x === "object" && x ? Object.values(x).filter((y) => y != null).map(num).join(" / ") : num(x)}`).join(" · ")
+  : typeof v === "boolean" ? (v ? "sim" : "não") : num(v));
+
+/** Histórico do FitMaster (importado na migração, só leitura): avaliações, fotos de evolução, relatos e feedbacks semanais. */
+function HistoricoFitmaster({ pid }) {
+  const [d, setD] = useState(null);
+  const [aberto, setAberto] = useState(false);
+  useEffect(() => { api.get(`/patients/${pid}/treino/fitmaster`).then((r) => setD(r.data)).catch(() => {}); }, [pid]);
+  if (!d?.total) return null;
+  const blocos = [["avaliacoes", "Avaliações físicas"], ["relatos", "Relatos semanais"], ["feedbacks", "Feedbacks semanais"]];
+  return (
+    <section className="rc-card p-4 sm:p-5" data-testid="historico-fitmaster">
+      <button type="button" onClick={() => setAberto((v) => !v)} className="flex w-full items-center justify-between text-left" aria-expanded={aberto}>
+        <h3 className="rc-h3">Histórico do FitMaster <span className="ml-1 text-[13px] font-normal text-gray-400">{plural(d.avaliacoes.length, "avaliação", "avaliações")} · {plural(d.fotos.length, "foto", "fotos")} · {plural(d.relatos.length + d.feedbacks.length, "relato", "relatos")}</span></h3>
+        <span className="text-[13px] text-rc-blueLight">{aberto ? "esconder" : "ver"}</span>
+      </button>
+      {aberto && (
+        <div className="mt-3 space-y-4">
+          <p className="text-[12px] text-gray-500">Importado do app antigo, só para consulta. Não entra nas avaliações nem nos gráficos do RCTEAM.</p>
+          {d.fotos.length > 0 && (
+            <div>
+              <div className="rc-label">Fotos de evolução</div>
+              <ul className="mt-1 grid grid-cols-3 gap-2 sm:grid-cols-6">
+                {d.fotos.flatMap((x) => x.fotos.map((f, i) => (
+                  <li key={`${x.id}-${i}`}><a href={urlArquivo(f.url)} target="_blank" rel="noopener noreferrer" className="block">
+                    <img src={urlArquivo(f.url)} alt={`Foto de ${fmtData(x.data)}`} loading="lazy" className="aspect-[3/4] w-full border border-[#1A1F26] object-cover" />
+                    <span className="text-[11px] tabular text-gray-500">{fmtData(x.data)}</span></a></li>
+                )))}
+              </ul>
+            </div>
+          )}
+          {blocos.map(([k, rot]) => d[k].length > 0 && (
+            <div key={k}>
+              <div className="rc-label">{rot}</div>
+              <ul className="mt-1 space-y-2">
+                {d[k].map((x) => (
+                  <li key={x.id} className="border border-[#1A1F26] p-3 text-[12.5px]">
+                    <div className="font-semibold text-white">{x.data ? `${x.data.slice(8, 10)}/${x.data.slice(5, 7)}/${x.data.slice(0, 4)}` : "sem data"}</div>
+                    <dl className="mt-1 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
+                      {Object.entries(x.dados || {}).filter(([c]) => !PULAR_FM.has(c)).map(([c, v]) => (
+                        <div key={c} className="flex gap-2"><dt className="shrink-0 text-gray-500">{ROTULOS_FM[c] || c}</dt><dd className="min-w-0 text-gray-200">{valorFM(v, c)}</dd></div>
+                      ))}
+                    </dl>
+                    {x.fotos?.length > 0 && <div className="mt-1 flex gap-2">{x.fotos.map((f, i) => <a key={i} href={urlArquivo(f.url)} target="_blank" rel="noopener noreferrer" className="text-rc-blueLight underline">foto {f.rotulo}</a>)}</div>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 

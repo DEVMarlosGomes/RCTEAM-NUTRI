@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Loader2, Pencil, PlayCircle, Plus, Search, Trash2, Upload, X } from "lucide-react";
+import { Loader2, Medal, Pencil, PlayCircle, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import NutriLayout from "@/components/evonut/NutriLayout";
 import { VideoExercicio } from "@/components/evonut/paciente/Treino";
@@ -35,7 +35,10 @@ export default function ExerciciosTreino() {
     <NutriLayout>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div><div className="rc-eyebrow">Treino</div><h1 className="evo-h2 mt-1">Exercícios</h1></div>
-        <button type="button" onClick={() => setEditando(VAZIO)} className="rc-btn-primary h-10" data-testid="novo-exercicio"><Plus className="h-4 w-4" /> Novo exercício</button>
+        <div className="flex flex-wrap items-center gap-2">
+          <RankingAlunos />
+          <button type="button" onClick={() => setEditando(VAZIO)} className="rc-btn-primary h-10" data-testid="novo-exercicio"><Plus className="h-4 w-4" /> Novo exercício</button>
+        </div>
       </div>
       <div className="mb-4 flex flex-wrap gap-2">
         <label className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -149,5 +152,23 @@ function EditarExercicio({ e, cfg, onFechar, onSalvo }) {
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** Liga/desliga o ranking do mês no app dos alunos (cada aluno ainda escolhe se participa). */
+function RankingAlunos() {
+  const [c, setC] = useState(null);
+  useEffect(() => { api.get("/treino/ranking/config").then((r) => setC(r.data)).catch(() => {}); }, []);
+  if (!c) return null;
+  const alternar = async () => {
+    try { const { data } = await api.put("/treino/ranking/config", { ativo: !c.ativo }); setC((x) => ({ ...x, ...data }));
+      toast.success(data.ativo ? "Ranking ligado: os alunos podem entrar pela folha de constância." : "Ranking desligado."); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }
+  };
+  return (
+    <button type="button" onClick={alternar} aria-pressed={c.ativo} className="rc-btn-ghost h-10 text-[12.5px]" data-testid="ranking-config"
+      title="Os alunos escolhem se participam. Aparece só o primeiro nome e a inicial.">
+      <Medal className={`h-4 w-4 ${c.ativo ? "text-rc-amber" : ""}`} /> Ranking entre alunos: {c.ativo ? `ligado · ${c.participantes} participando` : "desligado"}
+    </button>
   );
 }

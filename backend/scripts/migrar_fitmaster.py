@@ -16,8 +16,11 @@ O que entra:
 - séries registradas (progress) → treino_series; treinos concluídos (workout_sessions) → treino_sessoes.
 - exercícios próprios do personal (exercise_library e exercise_videos) → biblioteca do Rogério.
 
-O que NÃO entra (fica no relatório para decidir): avaliações físicas, fotos de evolução (sem posição), relatos e feedbacks
-semanais, pagamentos, chat e notificações. Rodar de novo é seguro: tudo guarda `origem_fitmaster_id` e é pulado.
+- avaliações físicas, fotos de evolução, relatos e feedbacks semanais → "Histórico do FitMaster" (coleção `fitmaster_historico`),
+  só leitura na aba Treino da ficha (as fotos vão para o GridFS). Não entram nas avaliações do RCTEAM, que têm outro formato.
+
+O que NÃO entra (o relatório conta): pagamentos, chat e notificações. Rodar de novo é seguro: tudo guarda
+`origem_fitmaster_id` e é pulado.
 """
 import argparse
 import asyncio
@@ -274,9 +277,36 @@ async def main(a):
                 await destino.treino_sessoes.insert_one(doc)
             rel["treinos_concluidos_migrados"] += 1
 
+        # histórico só leitura: avaliações, fotos de evolução, relatos e feedbacks semanais
+        for col, tipo, campo_data in (("assessments", "avaliacao", "date"), ("evolution_photos", "foto", "date"),
+                                      ("relatos_semanais", "relato", "week_start"), ("feedback_submissions", "feedback", "reference_date")):
+            async for x in origem[col].find({"student_id": s["id"]}, {"_id": 0}):
+                if await destino.fitmaster_historico.find_one({"origem_fitmaster_id": x.get("id")}, {"_id": 1}):
+                    continue
+                fotos = []
+                candidatas = [("foto", x.get("photo_url")), ("frente", x.get("foto_frente_url")), ("lado", x.get("foto_lateral_url")),
+                              ("costas", x.get("foto_costas_url"))] + [(k, v) for k, v in (x.get("photos") or {}).items()]
+                for rotulo, url in candidatas:
+                    if not url:
+                        continue
+                    arq = arquivo_local(uploads, url)
+                    if arq:
+                        tipo_img = "image/png" if arq.suffix.lower() == ".png" else "image/jpeg"
+                        fotos.append({"rotulo": rotulo, "arquivo_id": await guardar(arq, tipo_img)})
+                        rel["fotos_copiadas"] += 1
+                    else:
+                        avisos.append(f"{nome}: foto não achada na pasta uploads ({url})")
+                dados = {k: v for k, v in x.items() if k not in ("id", "student_id", "personal_id", "photo_url", "photos", "foto_frente_url",
+                                                                 "foto_lateral_url", "foto_costas_url") and v not in (None, "", [], {})}
+                doc = {"id": str(uuid.uuid4()), "paciente_id": pid, "tipo": tipo, "data": str(x.get(campo_data) or x.get("created_at") or "")[:10],
+                       "dados": dados, "fotos": fotos, "origem_fitmaster_id": x.get("id"), "importado_em": AGORA}
+                if gravar:
+                    await destino.fitmaster_historico.insert_one(doc)
+                rel[f"historico_{tipo}"] += 1
+
     # ── o que fica de fora (para decidir) ──
     alunos = [x["id"] async for x in origem.users.find({"role": "student", "personal_id": {"$in": personais}}, {"_id": 0, "id": 1})]
-    for col in ("assessments", "evolution_photos", "relatos_semanais", "feedback_submissions", "payments", "checkins"):
+    for col in ("payments", "checkins"):
         n = await origem[col].count_documents({"student_id": {"$in": alunos}})
         if n:
             rel[f"nao_migrado_{col}"] = n
